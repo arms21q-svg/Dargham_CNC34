@@ -80,8 +80,8 @@ export async function fileToDataUrl(
   const quality = options.quality ?? 0.78
   const preserveOriginal = options.preserveOriginal ?? false
 
-  if (!file.type.startsWith('image/')) {
-    throw new Error('يرجى اختيار ملف صورة (JPG, PNG, WebP, GIF…)')
+  if (file.type === 'image/svg+xml' || !file.type.startsWith('image/')) {
+    throw new Error('يُسمح بصور JPG أو PNG أو WebP أو GIF فقط')
   }
 
   if (file.size > MAX_IMAGE_FILE_SIZE) {

@@ -11,10 +11,13 @@ interface GalleryPickerProps {
   images: string[]
   primary: string
   onChange: (images: string[], primary: string) => void
+  /** Homepage slider: new files replace the current slides instead of being added beside them. */
+  canReplace?: boolean
 }
 
-export default function GalleryPicker({ images, primary, onChange }: GalleryPickerProps) {
+export default function GalleryPicker({ images, primary, onChange, canReplace = false }: GalleryPickerProps) {
   const fileRef = useRef<HTMLInputElement>(null)
+  const replaceRef = useRef<HTMLInputElement>(null)
   const [error, setError] = useState('')
   const [info, setInfo] = useState('')
   const [loading, setLoading] = useState(false)
@@ -43,14 +46,23 @@ export default function GalleryPicker({ images, primary, onChange }: GalleryPick
     commit(next)
   }
 
-  const addFiles = async (files: FileList | null) => {
+  const readFiles = async (files: FileList | null, mode: 'add' | 'replace') => {
     if (!files?.length) return
+    if (mode === 'replace') {
+      const confirmed = window.confirm(
+        'استبدال السلايدر يحذف الصور الحالية ويضع الصور الجديدة مكانها. هل تريد المتابعة؟'
+      )
+      if (!confirmed) {
+        if (replaceRef.current) replaceRef.current.value = ''
+        return
+      }
+    }
     setLoading(true)
     setError('')
     setInfo('')
-    const remaining = MAX_FILES - gallery.length
+    const remaining = mode === 'replace' ? MAX_FILES : MAX_FILES - gallery.length
     if (remaining <= 0) {
-      setError(`الحد الأقصى ${MAX_FILES} صورة لكل عمل`)
+      setError(`الحد الأقصى ${MAX_FILES} صورة`)
       setLoading(false)
       return
     }
@@ -58,9 +70,10 @@ export default function GalleryPicker({ images, primary, onChange }: GalleryPick
     const list = Array.from(files).slice(0, remaining)
     setProgress({ done: 0, total: list.length })
 
-    const existing = new Set(gallery)
+    const existing = new Set(mode === 'replace' ? [] : gallery)
     const seen = new Set<string>()
     let skipped = 0
+    const failed: string[] = []
 
     try {
       const added: string[] = []
@@ -84,32 +97,35 @@ export default function GalleryPicker({ images, primary, onChange }: GalleryPick
           existing.add(dataUrl)
           added.push(dataUrl)
         } catch (fileErr) {
-          console.warn('[gallery] skip file', fileErr)
+          failed.push(fileErr instanceof Error ? fileErr.message : 'تعذر معالجة الصورة')
         }
         setProgress({ done: i + 1, total: list.length })
       }
 
       if (added.length === 0) {
-        setError(skipped > 0 ? 'جميع الصور المختارة مكررة أو تعذر معالجتها' : 'تعذر معالجة الصور المختارة')
+        setError(failed[0] || (skipped > 0 ? 'جميع الصور المختارة مكررة أو تعذر معالجتها' : 'تعذر معالجة الصور المختارة'))
         return
       }
-      commit([...gallery, ...added])
-      if (skipped > 0) {
-        setInfo(`تم تخطي ${skipped} صورة مكررة`)
-      }
+      commit(mode === 'replace' ? added : [...gallery, ...added], mode === 'replace' ? added[0] : undefined)
+      const notes = [
+        skipped > 0 ? `تم تخطي ${skipped} صورة مكررة` : '',
+        failed.length > 0 ? `تعذرت ${failed.length} صورة: ${failed[0]}` : '',
+      ].filter(Boolean)
+      if (notes.length > 0) setInfo(notes.join(' — '))
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر رفع الصور')
     } finally {
       setLoading(false)
       setProgress(null)
       if (fileRef.current) fileRef.current.value = ''
+      if (replaceRef.current) replaceRef.current.value = ''
     }
   }
 
   return (
     <div className="space-y-3">
       <label className="form-label">
-        صور العمل ({gallery.length}/{MAX_FILES}) — رفع من الجهاز فقط
+        {canReplace ? `صور السلايدر (${gallery.length}/${MAX_FILES})` : `صور العمل (${gallery.length}/${MAX_FILES}) — رفع من الجهاز فقط`}
       </label>
 
       <div className="space-y-2">
@@ -120,16 +136,36 @@ export default function GalleryPicker({ images, primary, onChange }: GalleryPick
             disabled={loading || atLimit}
             className="rounded-xl bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700 disabled:opacity-60"
           >
-            {loading ? 'جاري الرفع...' : 'رفع صور (متعدد)'}
+            {loading ? 'جاري الرفع...' : 'إضافة صور'}
           </button>
+          {canReplace && (
+            <button
+              type="button"
+              onClick={() => replaceRef.current?.click()}
+              disabled={loading}
+              className="rounded-xl border border-primary-600 px-4 py-2 text-sm font-medium text-primary-700 hover:bg-primary-50 disabled:opacity-60 dark:text-primary-300 dark:hover:bg-primary-950"
+            >
+              استبدال السلايدر
+            </button>
+          )}
           <input
             ref={fileRef}
             type="file"
-            accept="image/*"
+            accept="image/jpeg,image/png,image/webp,image/gif"
             multiple
             className="hidden"
-            onChange={(e) => void addFiles(e.target.files)}
+            onChange={(e) => void readFiles(e.target.files, 'add')}
           />
+          {canReplace && (
+            <input
+              ref={replaceRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp,image/gif"
+              multiple
+              className="hidden"
+              onChange={(e) => void readFiles(e.target.files, 'replace')}
+            />
+          )}
         </div>
         {progress && <UploadProgressBar done={progress.done} total={progress.total} />}
       </div>

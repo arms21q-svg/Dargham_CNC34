@@ -106,6 +106,7 @@ export default function AdminHome() {
         <GalleryPicker
           images={home.slideImages}
           primary={home.slideImages[0] || ''}
+          canReplace
           onChange={(images, primary) => {
             const ordered = primary
               ? [primary, ...images.filter((src) => src !== primary)]

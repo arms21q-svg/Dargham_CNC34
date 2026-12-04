@@ -1,5 +1,21 @@
-import sharp from 'sharp'
 import { prisma } from './db'
+
+type SharpFactory = typeof import('sharp').default
+
+let sharpPromise: Promise<SharpFactory> | null = null
+
+/** Loaded only when an image is indexed. A failed native import must not crash catalog routes. */
+function loadSharp(): Promise<SharpFactory> {
+  if (!sharpPromise) {
+    sharpPromise = import('sharp')
+      .then((mod) => mod.default)
+      .catch((error: unknown) => {
+        sharpPromise = null
+        throw error
+      })
+  }
+  return sharpPromise
+}
 
 export const VECTOR_SIZE = 12
 export const VECTOR_DIM = VECTOR_SIZE * VECTOR_SIZE * 3 // 432
@@ -149,6 +165,7 @@ async function bufferFromSource(src: string): Promise<Buffer | null> {
       const base64 = src.split(',')[1]
       if (!base64) return null
       if (base64.length > 400_000) {
+        const sharp = await loadSharp()
         return sharp(Buffer.from(base64, 'base64'), { sequentialRead: true })
           .resize(128, 128, { fit: 'inside', fastShrinkOnLoad: true })
           .jpeg({ quality: 70 })
@@ -170,6 +187,7 @@ async function bufferFromSource(src: string): Promise<Buffer | null> {
       if (!res.ok) return null
       const buf = Buffer.from(await res.arrayBuffer())
       if (buf.length > 800_000) {
+        const sharp = await loadSharp()
         return sharp(buf, { sequentialRead: true })
           .resize(128, 128, { fit: 'inside', fastShrinkOnLoad: true })
           .jpeg({ quality: 70 })
@@ -201,6 +219,7 @@ export async function featuresFromBase64(
 export async function featuresFromBuffer(input: Buffer): Promise<VisualFeatures | null> {
   try {
     // One decode → tiny RGB grid; derive aHash from luminance of same pixels (fast)
+    const sharp = await loadSharp()
     const { data } = await sharp(input, { failOn: 'none', sequentialRead: true })
       .rotate()
       .resize(VECTOR_SIZE, VECTOR_SIZE, { fit: 'fill', fastShrinkOnLoad: true })

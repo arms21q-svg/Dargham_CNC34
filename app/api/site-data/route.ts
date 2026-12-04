@@ -68,6 +68,19 @@ function assertSiteData(body: SiteData) {
   }
 }
 
+function logSiteDataError(scope: string, error: unknown) {
+  const err = error as { name?: string; code?: string; message?: string }
+  const message = String(err?.message ?? error)
+    .replace(/postgres(?:ql)?:\/\/\S+/gi, '[redacted]')
+    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, '[redacted]')
+    .slice(0, 500)
+  console.error(`[site-data] ${scope}`, {
+    name: err?.name ?? 'Error',
+    code: err?.code ?? '',
+    message,
+  })
+}
+
 function errorMessage(error: unknown): string {
   if (!(error instanceof Error)) {
     return 'فشل حفظ البيانات'
@@ -116,7 +129,7 @@ export async function GET(req: NextRequest) {
       }
     )
   } catch (error) {
-    console.error('site-data GET error', error)
+    logSiteDataError('GET', error)
     return NextResponse.json({ ok: false, error: errorMessage(error) }, { status: 500 })
   }
 }
@@ -175,7 +188,7 @@ export async function PUT(req: NextRequest) {
       }
     )
   } catch (error) {
-    console.error('site-data PUT error', error)
+    logSiteDataError('PUT', error)
     return NextResponse.json({ ok: false, error: errorMessage(error) }, { status: 500 })
   }
 }

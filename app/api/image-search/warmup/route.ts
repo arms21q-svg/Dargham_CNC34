@@ -37,6 +37,15 @@ export async function POST() {
 }
 
 export async function GET() {
-  const catalog = await countIndexedPublishedProducts()
-  return NextResponse.json({ ok: true, catalog }, { headers: { 'Cache-Control': 'no-store' } })
+  try {
+    const catalog = await countIndexedPublishedProducts()
+    return NextResponse.json({ ok: true, catalog }, { headers: { 'Cache-Control': 'no-store' } })
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    console.error('[image-search/warmup] GET', {
+      name: error instanceof Error ? error.name : 'Error',
+      message: message.replace(/postgres(?:ql)?:\/\/\S+/gi, '[redacted]').slice(0, 500),
+    })
+    return NextResponse.json({ ok: false, error: 'warmup failed' }, { status: 500 })
+  }
 }

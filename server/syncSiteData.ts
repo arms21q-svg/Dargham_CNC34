@@ -215,7 +215,8 @@ export type SyncSiteDataResult = {
  */
 export async function syncSiteDataToDb(
   body: SiteData,
-  passwordHash: string
+  passwordHash: string,
+  options?: { upsertOnly?: boolean }
 ): Promise<SyncSiteDataResult> {
   const categories = (body.categories ?? []).map((c, i) => categoryFromSiteData(c, i))
   const uniqueProducts = dedupeById(body.products)
@@ -334,15 +335,16 @@ export async function syncSiteDataToDb(
   const nextManagerIds = new Set(managers.map((m) => m.id))
   const nextCategoryIds = new Set(normalizedCategories.map((c) => c.id))
 
-  const categoryIdsToDelete = existingCategories
-    .filter((c) => !nextCategoryIds.has(c.id))
-    .map((c) => c.id)
-  const productIdsToDelete = existingProducts
-    .filter((p) => !nextProductIds.has(p.id))
-    .map((p) => p.id)
-  const managerIdsToDelete = existingManagers
-    .filter((m) => !nextManagerIds.has(m.id))
-    .map((m) => m.id)
+  const upsertOnly = options?.upsertOnly === true
+  const categoryIdsToDelete = upsertOnly
+    ? []
+    : existingCategories.filter((c) => !nextCategoryIds.has(c.id)).map((c) => c.id)
+  const productIdsToDelete = upsertOnly
+    ? []
+    : existingProducts.filter((p) => !nextProductIds.has(p.id)).map((p) => p.id)
+  const managerIdsToDelete = upsertOnly
+    ? []
+    : existingManagers.filter((m) => !nextManagerIds.has(m.id)).map((m) => m.id)
 
   const categoriesToCreate: CategoryRow[] = []
   const categoriesToUpdate: CategoryRow[] = []
@@ -364,7 +366,22 @@ export async function syncSiteDataToDb(
 
   for (const p of products) {
     const prev = prevProductById.get(p.id)
-    const row = prev ? applyStoredProductMedia(p, prev) : p
+    let row = prev ? applyStoredProductMedia(p, prev) : p
+    if (
+      prev &&
+      attachmentsEnabled &&
+      row.attachmentData?.includes('/attachment') &&
+      'attachmentData' in prev &&
+      prev.attachmentData
+    ) {
+      row = {
+        ...row,
+        attachmentData: prev.attachmentData,
+        attachmentName: prev.attachmentName || row.attachmentName,
+        attachmentMime: prev.attachmentMime || row.attachmentMime,
+        attachmentSize: prev.attachmentSize || row.attachmentSize,
+      }
+    }
     if (!prev) {
       productsToCreate.push(row)
       if (row.image && !isProxyMediaUrl(row.image)) needsReindex.push(row.id)

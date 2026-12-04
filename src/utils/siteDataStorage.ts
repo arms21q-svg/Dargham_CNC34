@@ -541,6 +541,117 @@ async function saveToStaticHosting(payload: SiteData): Promise<{
   return null
 }
 
+const PUBLISH_CHUNK_CHARS = 700_000
+
+function hasEmbedded(value?: string) {
+  return Boolean(value?.startsWith('data:'))
+}
+
+function proxyProductImage(id: string, index = 0) {
+  const base = `/api/products/${encodeURIComponent(id)}/image`
+  return index > 0 ? `${base}?i=${index}` : base
+}
+
+/** Replace embedded files with proxy URLs so a follow-up save does not upload them again. */
+function withoutEmbeddedMedia(data: SiteData): SiteData {
+  return {
+    ...data,
+    home: {
+      ...data.home,
+      slideImages: (data.home?.slideImages ?? []).map((url, index) =>
+        hasEmbedded(url) ? `/api/site/slides/${index}/image` : url
+      ),
+    },
+    categories: (data.categories ?? []).map((category) => ({
+      ...category,
+      image: hasEmbedded(category.image)
+        ? `/api/categories/${encodeURIComponent(category.id)}/image`
+        : category.image,
+    })),
+    products: (data.products ?? []).map((product) => ({
+      ...product,
+      image: hasEmbedded(product.image) ? proxyProductImage(product.id) : product.image,
+      images: (product.images ?? []).map((url, index) =>
+        hasEmbedded(url) ? proxyProductImage(product.id, index) : url
+      ),
+      attachment:
+        product.attachment && hasEmbedded(product.attachment.data)
+          ? {
+              ...product.attachment,
+              data: `/api/products/${encodeURIComponent(product.id)}/attachment`,
+            }
+          : product.attachment,
+    })),
+  }
+}
+
+function chunkItems<T>(items: T[], maxChars: number): T[][] {
+  const chunks: T[][] = []
+  let batch: T[] = []
+  let size = 0
+  for (const item of items) {
+    let itemSize = 0
+    try {
+      itemSize = JSON.stringify(item).length
+    } catch {
+      itemSize = maxChars
+    }
+    if (batch.length > 0 && size + itemSize > maxChars) {
+      chunks.push(batch)
+      batch = []
+      size = 0
+    }
+    batch.push(item)
+    size += itemSize
+  }
+  if (batch.length > 0) chunks.push(batch)
+  return chunks
+}
+
+async function putSiteData(
+  payload: SiteData,
+  token: string,
+  mode: 'full' | 'upsert'
+): Promise<{ ok: boolean; message: string; data?: SiteData }> {
+  const res = await fetchWithTimeout(apiUrl('/api/site-data'), {
+    method: 'PUT',
+    cache: 'no-store',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+      ...(mode === 'upsert' ? { 'x-publish-mode': 'upsert' } : {}),
+    },
+    body: JSON.stringify(payload),
+  })
+
+  if (!res) {
+    return { ok: false, message: 'انتهت مهلة النشر — أعد المحاولة' }
+  }
+
+  const raw = await res.text()
+  let json: { ok?: boolean; message?: string; error?: string; data?: SiteData } = {}
+  try {
+    json = raw ? (JSON.parse(raw) as typeof json) : {}
+  } catch {
+    return {
+      ok: false,
+      message:
+        res.status === 413 || res.status === 500
+          ? 'السيرفر رفض هذه الدفعة لأن حجمها كبير. أعد المحاولة'
+          : `فشل النشر (رمز ${res.status}) — أعد المحاولة`,
+    }
+  }
+
+  if (res.ok && json.ok) {
+    return { ok: true, message: json.message ?? 'تم النشر على قاعدة البيانات', data: payload }
+  }
+  if (res.status === 401) {
+    setAuthToken(null)
+    return { ok: false, message: 'انتهت الجلسة. سجّل الدخول مجدداً' }
+  }
+  return { ok: false, message: json.error ?? `فشل النشر على السيرفر (${res.status})` }
+}
+
 export async function publishSiteData(
   data: SiteData
 ): Promise<{ ok: boolean; message: string; data?: SiteData }> {
@@ -595,65 +706,57 @@ export async function publishSiteData(
     }
   } else {
     try {
-      const res = await fetchWithTimeout(apiUrl('/api/site-data'), {
-        method: 'PUT',
-        cache: 'no-store',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(payload),
-      })
+      const heavy = (payload.products ?? []).filter(
+        (product) =>
+          hasEmbedded(product.image) ||
+          (product.images ?? []).some((url) => hasEmbedded(url)) ||
+          hasEmbedded(product.attachment?.data)
+      )
+      const shouldChunk = estimated > PUBLISH_CHUNK_CHARS && heavy.length > 0
 
-      if (!res) {
+      if (!shouldChunk) {
+        const once = await putSiteData(payload, token, 'full')
+        if (once.ok) saveSiteDataLocal(once.data ?? payload)
         return {
-          ok: false,
-          message:
-            embeddedCount > 0
-              ? 'انتهت مهلة النشر — عدد الصور كبير. انشر دفعات أصغر ثم أعد المحاولة'
-              : 'انتهت مهلة الاتصال بالسيرفر — أعد المحاولة',
-        }
-      }
-
-      let json: {
-        ok?: boolean
-        message?: string
-        error?: string
-        data?: SiteData
-      } = {}
-      const raw = await res.text()
-      try {
-        json = raw ? (JSON.parse(raw) as typeof json) : {}
-      } catch {
-        const tooLarge = res.status === 413 || res.status === 500
-        return {
-          ok: false,
-          message: tooLarge
-            ? 'السيرفر رفض النشر لأن حجم البيانات كبير. انتظر دقيقة ثم أعد النشر، أو انشر عدداً أقل من الأعمال في كل مرة'
-            : `فشل النشر (رمز ${res.status}) — أعد المحاولة`,
-        }
-      }
-
-      if (res.ok && json.ok) {
-        const saved = json.data ?? payload
-        saveSiteDataLocal(saved)
-        return {
-          ok: true,
-          message: didCompress
+          ...once,
+          message: once.ok && didCompress
             ? 'تم النشر على قاعدة البيانات (تم ضغط الصور تلقائياً للنشر)'
-            : (json.message ?? 'تم النشر على قاعدة البيانات'),
-          data: saved,
+            : once.message,
         }
       }
 
-      if (res.status === 401) {
-        setAuthToken(null)
-        return { ok: false, message: 'انتهت الجلسة. سجّل الدخول مجدداً' }
+      const shell = withoutEmbeddedMedia(payload)
+      const chunks = chunkItems(heavy, PUBLISH_CHUNK_CHARS)
+      for (let index = 0; index < chunks.length; index++) {
+        const partial = await putSiteData({ ...shell, products: chunks[index]! }, token, 'upsert')
+        if (!partial.ok) {
+          return {
+            ok: false,
+            message: `تعذر نشر الدفعة ${index + 1} من ${chunks.length}: ${partial.message}`,
+          }
+        }
       }
 
+      const withSharedMedia: SiteData = {
+        ...shell,
+        home: payload.home,
+        categories: payload.categories ?? [],
+      }
+      let finalSize = 0
+      try {
+        finalSize = JSON.stringify(withSharedMedia).length
+      } catch {
+        finalSize = PUBLISH_CHUNK_CHARS + 1
+      }
+      const done = await putSiteData(
+        finalSize > 2_400_000 ? shell : withSharedMedia,
+        token,
+        'full'
+      )
+      if (done.ok) saveSiteDataLocal(payload)
       return {
-        ok: false,
-        message: json.error ?? `فشل النشر على السيرفر (${res.status})`,
+        ...done,
+        message: done.ok ? 'تم النشر على قاعدة البيانات على دفعات' : done.message,
       }
     } catch {
       return { ok: false, message: 'تعذر الاتصال بالسيرفر أثناء النشر' }

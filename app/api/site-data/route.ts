@@ -145,7 +145,9 @@ export async function PUT(req: NextRequest) {
     body.settings.adminPassword = ''
     body.updatedAt = Date.now()
 
-    const sync = await syncSiteDataToDb(body, passwordHash)
+    const sync = await syncSiteDataToDb(body, passwordHash, {
+      upsertOnly: req.headers.get('x-publish-mode') === 'upsert',
+    })
 
     if (sync.needsReindex.length > 0) {
       scheduleProductImageReindex(sync.needsReindex)

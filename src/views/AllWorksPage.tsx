@@ -47,8 +47,20 @@ export default function AllWorksPage() {
   const catalog = useMemo(() => publicProducts(siteData.products), [siteData.products])
 
   const catalogBase = useMemo(() => {
-    return category === 'all' ? catalog : catalog.filter((p) => p.categoryId === category)
-  }, [catalog, category])
+    const list = category === 'all' ? catalog : catalog.filter((p) => p.categoryId === category)
+    const categoryOrder = new Map(
+      [...(siteData.categories ?? [])]
+        .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0))
+        .map((item, index) => [item.id, index])
+    )
+    return [...list].sort((a, b) => {
+      if (category !== 'all') return (a.displayNumber ?? 0) - (b.displayNumber ?? 0)
+      const categoryDiff =
+        (categoryOrder.get(a.categoryId) ?? 999) - (categoryOrder.get(b.categoryId) ?? 999)
+      if (categoryDiff !== 0) return categoryDiff
+      return (a.displayNumber ?? 0) - (b.displayNumber ?? 0)
+    })
+  }, [catalog, category, siteData.categories])
 
   const textHits = useMemo(
     () => searchProductsByText(catalogBase, search, lang, siteData.categories ?? []),

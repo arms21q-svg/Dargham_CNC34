@@ -38,6 +38,25 @@ export function productsInCategory(
     .sort((a, b) => (a.displayNumber ?? 0) - (b.displayNumber ?? 0))
 }
 
+function withSequentialTitle(product: Product, displayNumber: number): Product {
+  const ar = product.title?.ar?.trim() ?? ''
+  const en = product.title?.en?.trim() ?? ''
+  const arAuto = /^عمل\s*\d+$/.test(ar)
+  const enAuto = /^Work\s*\d+$/i.test(en)
+  const title = {
+    ar: arAuto ? `عمل ${displayNumber}` : product.title.ar,
+    en: enAuto ? `Work ${displayNumber}` : product.title.en,
+  }
+  if (
+    product.displayNumber === displayNumber &&
+    product.title.ar === title.ar &&
+    product.title.en === title.en
+  ) {
+    return product
+  }
+  return { ...product, displayNumber, title }
+}
+
 /** Keep 1, 2, 3… inside a category after a work is removed. Other categories stay unchanged. */
 export function closeDisplayNumbers(products: Product[], categoryIds: Iterable<string>): Product[] {
   const targets = new Set([...categoryIds].filter(Boolean))
@@ -56,8 +75,8 @@ export function closeDisplayNumbers(products: Product[], categoryIds: Iterable<s
 
   return products.map((product) => {
     const displayNumber = nextNumber.get(product.id)
-    if (displayNumber == null || product.displayNumber === displayNumber) return product
-    return { ...product, displayNumber }
+    if (displayNumber == null) return product
+    return withSequentialTitle(product, displayNumber)
   })
 }
 

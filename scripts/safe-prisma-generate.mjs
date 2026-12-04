@@ -17,11 +17,23 @@ const engine = path.join(
 )
 const clientIndex = path.join(root, 'node_modules', '.prisma', 'client', 'index.js')
 
+// Vercel already runs `prisma generate` in postinstall. A second generate
+// loads prisma.config.ts and can hang the build before Next.js starts.
+if (process.env.VERCEL && fs.existsSync(clientIndex)) {
+  console.log('[prisma] Client already generated during install — skipping.')
+  process.exit(0)
+}
+
 const result = spawnSync('npx', ['prisma', 'generate'], {
   cwd: root,
   stdio: 'inherit',
   shell: true,
-  env: process.env,
+  timeout: 120_000,
+  env: {
+    ...process.env,
+    CI: '1',
+    PRISMA_HIDE_UPDATE_MESSAGE: '1',
+  },
 })
 
 if (result.status === 0) {

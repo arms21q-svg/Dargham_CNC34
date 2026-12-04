@@ -10,6 +10,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
+import { closeDisplayNumbers } from '../utils/categories'
 import type { SiteData, Manager, Product, PortfolioCategory } from '../types/siteData'
 import type { HomeSettings, ContactSettings } from '../types/siteData'
 import {
@@ -413,9 +414,15 @@ export function SiteDataProvider({
   const deleteProduct = useCallback((id: string) => {
     catalogEpochRef.current += 1
     removedProductIdsRef.current.add(id)
-    setSiteData((prev) =>
-      patchData(prev, { products: prev.products.filter((p) => p.id !== id) })
-    )
+    setSiteData((prev) => {
+      const removed = prev.products.find((product) => product.id === id)
+      return patchData(prev, {
+        products: closeDisplayNumbers(
+          prev.products.filter((product) => product.id !== id),
+          removed ? [removed.categoryId] : []
+        ),
+      })
+    })
   }, [])
 
   const updateCategories = useCallback((categories: PortfolioCategory[]) => {

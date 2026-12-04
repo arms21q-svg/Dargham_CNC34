@@ -1,5 +1,4 @@
 import type { Product, SiteData } from '../types/siteData'
-import { slideImages as DEFAULT_SLIDE_IMAGES } from '../data/content'
 
 const MAX_INLINE_CHARS = 512
 
@@ -26,12 +25,8 @@ function slideImageUrl(index: number): string {
   return `/api/site/slides/${index}/image`
 }
 
-function defaultSlideUrl(index: number): string {
-  return DEFAULT_SLIDE_IMAGES[index] ?? DEFAULT_SLIDE_IMAGES[0] ?? ''
-}
-
 function resolveSlideImage(url: string | undefined, index: number): string {
-  if (!url) return defaultSlideUrl(index)
+  if (!url) return ''
   if (isProxyMediaUrl(url)) return url
   if (isHeavyDataUrl(url)) return slideImageUrl(index)
   return url

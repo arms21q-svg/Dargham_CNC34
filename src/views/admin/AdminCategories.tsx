@@ -9,7 +9,12 @@ import BulkWorksImport from '../../components/admin/BulkWorksImport'
 import ImagePicker from '../../components/admin/ImagePicker'
 import GalleryPicker from '../../components/admin/GalleryPicker'
 import ProductAttachmentPicker from '../../components/admin/ProductAttachmentPicker'
-import { nextDisplayNumber, productsInCategory, validateProductDisplayNumber } from '../../utils/categories'
+import {
+  closeDisplayNumbers,
+  nextDisplayNumber,
+  productsInCategory,
+  validateProductDisplayNumber,
+} from '../../utils/categories'
 import { slugify, uniqueSlug } from '../../utils/slug'
 
 const emptyCategory = (taken: Set<string>): PortfolioCategory => ({
@@ -317,7 +322,11 @@ export default function AdminCategories() {
 
   const deleteWork = async (id: string) => {
     if (!window.confirm('حذف هذا العمل؟')) return
-    const nextProducts = siteData.products.filter((product) => product.id !== id)
+    const removed = siteData.products.find((product) => product.id === id)
+    const nextProducts = closeDisplayNumbers(
+      siteData.products.filter((product) => product.id !== id),
+      removed ? [removed.categoryId] : []
+    )
     deleteProduct(id)
     const nextSiteData: SiteData = { ...siteData, products: nextProducts }
     if (!autoPublishOnSave) {
@@ -339,7 +348,13 @@ export default function AdminCategories() {
     if (selectedWorkIds.size === 0) return
     if (!window.confirm(`حذف ${selectedWorkIds.size} عمل؟`)) return
     const ids = selectedWorkIds
-    const nextProducts = siteData.products.filter((p) => !ids.has(p.id))
+    const categoryIds = siteData.products
+      .filter((product) => ids.has(product.id))
+      .map((product) => product.categoryId)
+    const nextProducts = closeDisplayNumbers(
+      siteData.products.filter((product) => !ids.has(product.id)),
+      categoryIds
+    )
     for (const id of ids) deleteProduct(id)
     await applyBulkSiteChange(nextProducts, `تم حذف ${ids.size} أعمال`)
   }

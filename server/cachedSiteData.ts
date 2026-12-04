@@ -230,7 +230,7 @@ async function fetchProducts(options: FetchOptions): Promise<ProductMapperInput[
 
   const rows = await prisma.product.findMany({
     where,
-    orderBy: { sortOrder: 'asc' },
+    orderBy: [{ categoryId: 'asc' }, { displayNumber: 'asc' }, { sortOrder: 'asc' }],
     select,
   })
 

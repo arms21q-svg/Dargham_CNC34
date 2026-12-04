@@ -38,6 +38,29 @@ export function productsInCategory(
     .sort((a, b) => (a.displayNumber ?? 0) - (b.displayNumber ?? 0))
 }
 
+/** Keep 1, 2, 3… inside a category after a work is removed. Other categories stay unchanged. */
+export function closeDisplayNumbers(products: Product[], categoryIds: Iterable<string>): Product[] {
+  const targets = new Set([...categoryIds].filter(Boolean))
+  if (targets.size === 0) return products
+
+  const nextNumber = new Map<string, number>()
+  for (const categoryId of targets) {
+    const ordered = products
+      .filter((product) => product.categoryId === categoryId)
+      .sort(
+        (a, b) =>
+          (a.displayNumber ?? 0) - (b.displayNumber ?? 0) || a.id.localeCompare(b.id)
+      )
+    ordered.forEach((product, index) => nextNumber.set(product.id, index + 1))
+  }
+
+  return products.map((product) => {
+    const displayNumber = nextNumber.get(product.id)
+    if (displayNumber == null || product.displayNumber === displayNumber) return product
+    return { ...product, displayNumber }
+  })
+}
+
 export function nextDisplayNumber(products: Product[], categoryId: string): number {
   const max = products
     .filter((p) => p.categoryId === categoryId)

@@ -56,6 +56,14 @@ function preserveStoredMedia(incoming: string, stored: string): string {
   return incoming || stored
 }
 
+function preserveStoredSlides(incoming: string[], stored: string[]): string[] {
+  if (stored.length === 0) return incoming.filter(Boolean)
+  const length = Math.max(incoming.length, stored.length)
+  return Array.from({ length }, (_, index) =>
+    preserveStoredMedia(incoming[index] ?? '', stored[index] ?? '')
+  ).filter(Boolean)
+}
+
 function preserveStoredGallery(incoming: string[], stored: string[]): string[] {
   if (incoming.length === 0) return stored
   const merged = incoming.map((url, i) => preserveStoredMedia(url, stored[i] ?? ''))
@@ -363,7 +371,7 @@ export async function syncSiteDataToDb(
   if (!slidesNeedStored) {
     delete (configData as { slideImages?: string[] }).slideImages
   } else if (storedSlides?.length) {
-    configData.slideImages = preserveStoredGallery(configData.slideImages, storedSlides)
+    configData.slideImages = preserveStoredSlides(configData.slideImages ?? [], storedSlides)
   }
 
   const storedMedia = mediaIds.length

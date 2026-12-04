@@ -118,6 +118,20 @@ export function SiteDataProvider({
   const [adminRole, setAdminRoleState] = useState<string | null>(null)
   const skipLocalSaveRef = useRef(false)
   const dirtyMediaRef = useRef(new Set<string>())
+  const removedProductIdsRef = useRef(new Set<string>())
+  const removedCategoryIdsRef = useRef(new Set<string>())
+  const catalogEpochRef = useRef(0)
+
+  const withoutRemoved = useCallback((data: SiteData): SiteData => {
+    const productIds = removedProductIdsRef.current
+    const categoryIds = removedCategoryIdsRef.current
+    if (productIds.size === 0 && categoryIds.size === 0) return data
+    return {
+      ...data,
+      products: data.products.filter((product) => !productIds.has(product.id)),
+      categories: (data.categories ?? []).filter((category) => !categoryIds.has(category.id)),
+    }
+  }, [])
 
   // Hydrate auth before children's useEffect redirects (layout effects run parent→… wait: child-first).
   // Parent useLayoutEffect still runs before child's useEffect, which stops the login↔admin loop.
@@ -162,10 +176,12 @@ export function SiteDataProvider({
     const token = getAuthToken()
     const boot = resolveInitialSiteData(initialSiteData)
 
+    const epoch = catalogEpochRef.current
     const applyFresh = (data: SiteData) => {
-      if (cancelled) return
-      setSiteData((prev) => (shouldApplyIncomingSiteData(data, prev) ? data : prev))
-      saveSiteDataLocal(data)
+      if (cancelled || epoch !== catalogEpochRef.current) return
+      const next = withoutRemoved(data)
+      setSiteData((prev) => (shouldApplyIncomingSiteData(next, prev) ? next : prev))
+      saveSiteDataLocal(next)
     }
 
     if (boot) {
@@ -216,14 +232,17 @@ export function SiteDataProvider({
     return () => {
       cancelled = true
     }
-  }, [initialSiteData])
+  }, [initialSiteData, withoutRemoved])
 
   useEffect(() => {
     const onPublished = () => {
+      const epoch = catalogEpochRef.current
       void loadSiteDataFresh()
         .then((data) => {
-          setSiteData((prev) => (shouldApplyIncomingSiteData(data, prev) ? data : prev))
-          saveSiteDataLocal(data)
+          if (epoch !== catalogEpochRef.current) return
+          const next = withoutRemoved(data)
+          setSiteData((prev) => (shouldApplyIncomingSiteData(next, prev) ? next : prev))
+          saveSiteDataLocal(next)
         })
         .catch(() => {
           /* keep current */
@@ -231,18 +250,19 @@ export function SiteDataProvider({
     }
     window.addEventListener('dorgham-catalog-published', onPublished)
     return () => window.removeEventListener('dorgham-catalog-published', onPublished)
-  }, [])
+  }, [withoutRemoved])
 
   useEffect(() => {
     if (!authReady || !isAdmin) return
 
     let cancelled = false
+    const epoch = catalogEpochRef.current
     loadSiteData()
       .then((data) => {
-        if (!cancelled) {
-          setSiteData(data)
-          saveSiteDataLocal(data)
-        }
+        if (cancelled || epoch !== catalogEpochRef.current) return
+        const next = withoutRemoved(data)
+        setSiteData(next)
+        saveSiteDataLocal(next)
       })
       .catch(() => {
         /* keep current */
@@ -251,7 +271,7 @@ export function SiteDataProvider({
     return () => {
       cancelled = true
     }
-  }, [authReady, isAdmin])
+  }, [authReady, isAdmin, withoutRemoved])
 
   useEffect(() => {
     if (loading) return
@@ -389,6 +409,8 @@ export function SiteDataProvider({
   }, [])
 
   const deleteProduct = useCallback((id: string) => {
+    catalogEpochRef.current += 1
+    removedProductIdsRef.current.add(id)
     setSiteData((prev) =>
       patchData(prev, { products: prev.products.filter((p) => p.id !== id) })
     )
@@ -415,12 +437,17 @@ export function SiteDataProvider({
   }, [])
 
   const deleteCategory = useCallback((id: string) => {
-    setSiteData((prev) =>
-      patchData(prev, {
+    catalogEpochRef.current += 1
+    removedCategoryIdsRef.current.add(id)
+    setSiteData((prev) => {
+      for (const product of prev.products) {
+        if (product.categoryId === id) removedProductIdsRef.current.add(product.id)
+      }
+      return patchData(prev, {
         categories: prev.categories.filter((c) => c.id !== id),
         products: prev.products.filter((p) => p.categoryId !== id),
       })
-    )
+    })
   }, [])
 
   const updateManagers = useCallback((managers: Manager[]) => {
@@ -464,18 +491,32 @@ export function SiteDataProvider({
   }, [siteData])
 
   const publish = useCallback(async (override?: SiteData) => {
-    let payload = override ?? siteData
+    const omitted = {
+      productIds: removedProductIdsRef.current,
+      categoryIds: removedCategoryIdsRef.current,
+    }
+    let payload = withoutRemoved(override ?? siteData)
     if (getAuthToken()) {
       const fresh = await loadSiteDataFresh()
-      payload = slimPublishMedia(
-        mergePublishWithServerCatalog(payload, fresh),
-        fresh,
-        dirtyMediaRef.current
+      payload = withoutRemoved(
+        slimPublishMedia(
+          mergePublishWithServerCatalog(payload, fresh, omitted),
+          fresh,
+          dirtyMediaRef.current
+        )
       )
     }
     const result = await publishSiteData(payload)
     if (result.ok) {
-      const fresh = await loadSiteDataFresh()
+      const publishedProductIds = new Set(payload.products.map((product) => product.id))
+      const publishedCategoryIds = new Set((payload.categories ?? []).map((category) => category.id))
+      for (const id of removedProductIdsRef.current) {
+        if (!publishedProductIds.has(id)) removedProductIdsRef.current.delete(id)
+      }
+      for (const id of removedCategoryIdsRef.current) {
+        if (!publishedCategoryIds.has(id)) removedCategoryIdsRef.current.delete(id)
+      }
+      const fresh = withoutRemoved(await loadSiteDataFresh())
       setSiteData(fresh)
       saveSiteDataLocal(fresh)
       if (typeof window !== 'undefined') {
@@ -483,7 +524,7 @@ export function SiteDataProvider({
       }
     }
     return result
-  }, [siteData])
+  }, [siteData, withoutRemoved])
 
   return (
     <SiteDataContext.Provider

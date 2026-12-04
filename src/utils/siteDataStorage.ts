@@ -266,12 +266,20 @@ export function mergePublishPayload(local: SiteData, stored: SiteData): SiteData
  * Keep server-only catalog rows when the admin client has a partial product list
  * (e.g. stale localStorage) so publish does not delete existing works.
  */
-export function mergePublishWithServerCatalog(local: SiteData, stored: SiteData): SiteData {
+export function mergePublishWithServerCatalog(
+  local: SiteData,
+  stored: SiteData,
+  omitted?: { productIds?: ReadonlySet<string>; categoryIds?: ReadonlySet<string> }
+): SiteData {
   const localProductIds = new Set((local.products ?? []).map((p) => p.id))
   const localCategoryIds = new Set((local.categories ?? []).map((c) => c.id))
 
-  const extraProducts = (stored.products ?? []).filter((p) => !localProductIds.has(p.id))
-  const extraCategories = (stored.categories ?? []).filter((c) => !localCategoryIds.has(c.id))
+  const extraProducts = (stored.products ?? []).filter(
+    (p) => !localProductIds.has(p.id) && !omitted?.productIds?.has(p.id)
+  )
+  const extraCategories = (stored.categories ?? []).filter(
+    (c) => !localCategoryIds.has(c.id) && !omitted?.categoryIds?.has(c.id)
+  )
 
   if (extraProducts.length === 0 && extraCategories.length === 0) return local
 

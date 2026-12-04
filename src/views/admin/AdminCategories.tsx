@@ -314,11 +314,32 @@ export default function AdminCategories() {
     }
   }
 
+  const deleteWork = async (id: string) => {
+    if (!window.confirm('حذف هذا العمل؟')) return
+    const nextProducts = siteData.products.filter((product) => product.id !== id)
+    deleteProduct(id)
+    const nextSiteData: SiteData = { ...siteData, products: nextProducts }
+    if (!autoPublishOnSave) {
+      setAutoPublishOk(true)
+      setAutoPublishMessage('✓ تم حذف العمل — اضغط «نشر على الموقع»')
+      setTimeout(() => setAutoPublishMessage(''), 6000)
+      return
+    }
+    setSavingWork(true)
+    setAutoPublishMessage('')
+    const result = await publish(nextSiteData)
+    setSavingWork(false)
+    setAutoPublishOk(result.ok)
+    setAutoPublishMessage(result.ok ? '✓ تم حذف العمل من الموقع' : `✗ ${result.message}`)
+    setTimeout(() => setAutoPublishMessage(''), 6000)
+  }
+
   const bulkDeleteWorks = async () => {
     if (selectedWorkIds.size === 0) return
     if (!window.confirm(`حذف ${selectedWorkIds.size} عمل؟`)) return
     const ids = selectedWorkIds
     const nextProducts = siteData.products.filter((p) => !ids.has(p.id))
+    for (const id of ids) deleteProduct(id)
     await applyBulkSiteChange(nextProducts, `تم حذف ${ids.size} أعمال`)
   }
 
@@ -736,7 +757,7 @@ export default function AdminCategories() {
                         type="button"
                         className="text-sm text-red-600"
                         onClick={() => {
-                          if (window.confirm('حذف هذا العمل؟')) deleteProduct(p.id)
+                          void deleteWork(p.id)
                         }}
                       >
                         حذف

@@ -1,4 +1,3 @@
-import { unstable_cache } from 'next/cache'
 import { prisma } from './db'
 import { attachmentColumnsExist } from './attachmentSchema'
 import { toPublicProductImage } from './mediaUrls'
@@ -104,11 +103,9 @@ export async function getProductById(id: string): Promise<ProductDetailRow | nul
   if (!id || process.env.NEXT_PHASE === 'phase-production-build') return null
 
   try {
-    return await unstable_cache(() => fetchProductById(id), ['product-detail', id], {
-      revalidate: 60,
-      tags: ['products', `product:${id}`],
-    })()
-  } catch {
+    return await fetchProductById(id)
+  } catch (error) {
+    console.error('[product-detail]', error instanceof Error ? error.name : 'Error')
     return null
   }
 }
@@ -124,26 +121,19 @@ export async function getRelatedProducts(
   if (!id || !category || process.env.NEXT_PHASE === 'phase-production-build') return []
 
   try {
-    return await unstable_cache(
-      async () =>
-        prisma.product.findMany({
-          where: { category, id: { not: id }, published: true },
-          select: PRODUCT_CARD_SELECT,
-          orderBy: [{ featured: 'desc' }, { sortOrder: 'asc' }],
-          take: limit,
-        }).then((rows) =>
-          rows.map((row) => ({
-            ...row,
-            image: toPublicProductImage(row.id, row.image, 0),
-            images: (row.images ?? []).map((url, index) =>
-              toPublicProductImage(row.id, url, index)
-            ),
-          }))
-        ),
-      ['product-related', id, category, String(limit)],
-      { revalidate: 60, tags: ['products', `product:${id}`] }
-    )()
-  } catch {
+    const rows = await prisma.product.findMany({
+      where: { category, id: { not: id }, published: true },
+      select: PRODUCT_CARD_SELECT,
+      orderBy: [{ featured: 'desc' }, { sortOrder: 'asc' }],
+      take: limit,
+    })
+    return rows.map((row) => ({
+      ...row,
+      image: toPublicProductImage(row.id, row.image, 0),
+      images: (row.images ?? []).map((url, index) => toPublicProductImage(row.id, url, index)),
+    }))
+  } catch (error) {
+    console.error('[product-related]', error instanceof Error ? error.name : 'Error')
     return []
   }
 }

@@ -103,7 +103,7 @@ export function lightPublicSiteData(data: SiteData): SiteData {
     managers: [],
     home: {
       ...data.home,
-      slideImages: slides.length > 0 ? slides : [...DEFAULT_SLIDE_IMAGES],
+      slideImages: slides,
     },
     categories,
     products,

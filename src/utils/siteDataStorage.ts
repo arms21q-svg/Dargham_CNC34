@@ -171,12 +171,6 @@ export function mergeSiteData(base: SiteData, patch: Partial<SiteData>): SiteDat
   }
 }
 
-function pickNewest(...candidates: SiteData[]): SiteData {
-  return candidates.reduce((best, cur) =>
-    (cur.updatedAt ?? 0) >= (best.updatedAt ?? 0) ? cur : best
-  )
-}
-
 /** Admin publish needs embedded base64; public clients use /api/.../image proxy URLs. */
 function normalizeClientSiteData(result: SiteData, defaults: SiteData): SiteData {
   const merged = preserveAdminCredentials(result, [defaults, result])
@@ -397,19 +391,6 @@ async function loadFromApi(defaults: SiteData, fresh = false): Promise<SiteData 
   return null
 }
 
-async function loadFromJson(defaults: SiteData): Promise<SiteData | null> {
-  const res = await fetchWithTimeout(`/site-data.json?v=${Date.now()}`, {
-    cache: 'no-store',
-    headers: { Accept: 'application/json' },
-  })
-  if (!res?.ok) return null
-  try {
-    return mergeSiteData(defaults, (await res.json()) as SiteData)
-  } catch {
-    return null
-  }
-}
-
 export function loadFromLocalStorageSync(defaults?: SiteData): SiteData | null {
   if (typeof window === 'undefined') return null
   const base = defaults ?? createDefaultSiteData()
@@ -422,14 +403,10 @@ export function loadFromLocalStorageSync(defaults?: SiteData): SiteData | null {
   }
 }
 
-function loadFromLocalStorage(defaults: SiteData): SiteData | null {
-  return loadFromLocalStorageSync(defaults)
-}
-
 /**
- * Prefer live API data; use static JSON / localStorage only as offline fallback.
+ * Read the live database. A failed request returns null instead of seed or cached content.
  */
-export async function loadSiteData(): Promise<SiteData> {
+export async function loadSiteData(): Promise<SiteData | null> {
   const defaults = createDefaultSiteData()
 
   const apiData = await loadFromApi(defaults)
@@ -437,28 +414,16 @@ export async function loadSiteData(): Promise<SiteData> {
     return normalizeClientSiteData(apiData, defaults)
   }
 
-  // Production: never show stale offline copies when the live API is unreachable
-  if (isVercelHost()) {
-    return defaults
-  }
-
-  const localData = loadFromLocalStorage(defaults)
-  const jsonData = await loadFromJson(defaults)
-  const candidates = [jsonData, localData].filter((data): data is SiteData => data !== null)
-
-  if (candidates.length === 0) return defaults
-
-  return preserveAdminCredentials(pickNewest(...candidates), [defaults, ...candidates])
+  // Do not substitute seed content or an older browser copy when the database is unreachable.
+  return null
 }
 
 /** Force-read from DB (bypass server cache) — use right after publish. */
-export async function loadSiteDataFresh(): Promise<SiteData> {
+export async function loadSiteDataFresh(): Promise<SiteData | null> {
   const defaults = createDefaultSiteData()
   const apiData = await loadFromApi(defaults, true)
-  if (apiData) {
-    return normalizeClientSiteData(apiData, defaults)
-  }
-  return loadSiteData()
+  if (!apiData) return null
+  return normalizeClientSiteData(apiData, defaults)
 }
 
 export function saveSiteDataLocal(data: SiteData) {

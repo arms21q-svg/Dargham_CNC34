@@ -177,8 +177,8 @@ export function SiteDataProvider({
     const boot = resolveInitialSiteData(initialSiteData)
 
     const epoch = catalogEpochRef.current
-    const applyFresh = (data: SiteData) => {
-      if (cancelled || epoch !== catalogEpochRef.current) return
+    const applyFresh = (data: SiteData | null) => {
+      if (!data || cancelled || epoch !== catalogEpochRef.current) return
       const next = withoutRemoved(data)
       setSiteData((prev) => (shouldApplyIncomingSiteData(next, prev) ? next : prev))
       saveSiteDataLocal(next)
@@ -219,7 +219,7 @@ export function SiteDataProvider({
     if (!boot) {
       loadSiteData()
         .then((data) => {
-          applyFresh(data)
+          if (data) applyFresh(data)
         })
         .catch(() => {
           /* keep local/defaults */
@@ -239,7 +239,7 @@ export function SiteDataProvider({
       const epoch = catalogEpochRef.current
       void loadSiteDataFresh()
         .then((data) => {
-          if (epoch !== catalogEpochRef.current) return
+          if (!data || epoch !== catalogEpochRef.current) return
           const next = withoutRemoved(data)
           setSiteData((prev) => (shouldApplyIncomingSiteData(next, prev) ? next : prev))
           saveSiteDataLocal(next)
@@ -259,7 +259,7 @@ export function SiteDataProvider({
     const epoch = catalogEpochRef.current
     loadSiteData()
       .then((data) => {
-        if (cancelled || epoch !== catalogEpochRef.current) return
+        if (!data || cancelled || epoch !== catalogEpochRef.current) return
         const next = withoutRemoved(data)
         setSiteData(next)
         saveSiteDataLocal(next)
@@ -291,6 +291,7 @@ export function SiteDataProvider({
       setAdminRoleState(apiResult.role ?? getAdminRole())
       void loadSiteData()
         .then((fresh) => {
+          if (!fresh) return
           setSiteData(fresh)
           saveSiteDataLocal(fresh)
         })
@@ -343,6 +344,7 @@ export function SiteDataProvider({
 
     void loadSiteData()
       .then((data) => {
+        if (!data) return
         setSiteData(data)
         saveSiteDataLocal(data)
       })
@@ -421,6 +423,7 @@ export function SiteDataProvider({
   }, [])
 
   const addCategory = useCallback((category: PortfolioCategory) => {
+    dirtyMediaRef.current.add(`category:${category.id}`)
     setSiteData((prev) => patchData(prev, { categories: [...prev.categories, category] }))
   }, [])
 
@@ -498,6 +501,11 @@ export function SiteDataProvider({
     let payload = withoutRemoved(override ?? siteData)
     if (getAuthToken()) {
       const fresh = await loadSiteDataFresh()
+      if (!fresh) {
+        return { ok: false, message: 'تعذر قراءة قاعدة البيانات، ولم يُنشر شيء حتى لا تعود البيانات المحذوفة' }
+      }
+      const freshProductIds = new Set(fresh.products.map((product) => product.id))
+      const freshCategoryIds = new Set((fresh.categories ?? []).map((category) => category.id))
       payload = withoutRemoved(
         slimPublishMedia(
           mergePublishWithServerCatalog(payload, fresh, omitted),
@@ -505,6 +513,16 @@ export function SiteDataProvider({
           dirtyMediaRef.current
         )
       )
+      payload = {
+        ...payload,
+        products: payload.products.filter(
+          (product) => freshProductIds.has(product.id) || dirtyMediaRef.current.has(product.id)
+        ),
+        categories: (payload.categories ?? []).filter(
+          (category) => freshCategoryIds.has(category.id) || dirtyMediaRef.current.has(`category:${category.id}`)
+        ),
+        home: dirtyMediaRef.current.has('home') ? payload.home : fresh.home,
+      }
     }
     const result = await publishSiteData(payload)
     if (result.ok) {
@@ -516,9 +534,12 @@ export function SiteDataProvider({
       for (const id of removedCategoryIdsRef.current) {
         if (!publishedCategoryIds.has(id)) removedCategoryIdsRef.current.delete(id)
       }
-      const fresh = withoutRemoved(await loadSiteDataFresh())
-      setSiteData(fresh)
-      saveSiteDataLocal(fresh)
+      const confirmed = await loadSiteDataFresh()
+      if (confirmed) {
+        const fresh = withoutRemoved(confirmed)
+        setSiteData(fresh)
+        saveSiteDataLocal(fresh)
+      }
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('dorgham-catalog-published'))
       }

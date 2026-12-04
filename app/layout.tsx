@@ -15,7 +15,8 @@ import { getPublicSiteBootstrap } from '@server/publicSiteBootstrap'
 import './globals.css'
 
 /** ISR for public HTML — admin routes override with force-dynamic. */
-export const revalidate = 120
+export const dynamic = 'force-dynamic'
+export const revalidate = 0
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),

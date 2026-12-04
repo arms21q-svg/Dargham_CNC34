@@ -6,7 +6,6 @@ import { attachmentColumnsExist } from './attachmentSchema'
 import { isDatabaseConnectionError } from './dbErrors'
 import type { SiteData } from '@/types/siteData'
 import { createDefaultCategories, LEGACY_CATEGORY_SLUG } from '@/data/defaultCategories'
-import { slideImages as DEFAULT_SLIDE_IMAGES } from '@/data/content'
 import type { ProductMapperInput } from './mappers'
 
 const ATTACHMENT_META_SELECT = {
@@ -246,7 +245,7 @@ async function fetchSiteDataRaw(options?: FetchOptions): Promise<SiteData | null
   const bootstrap = options?.bootstrap ?? false
 
   try {
-    const [config, managers, categories, products, aboutRows] = await Promise.all([
+    const [config, managers, categories, products, aboutRows, slideCounts] = await Promise.all([
       prisma.siteConfig.findUnique({
         where: { id: 1 },
         select: {
@@ -299,6 +298,11 @@ async function fetchSiteDataRaw(options?: FetchOptions): Promise<SiteData | null
         FROM "SiteConfig"
         WHERE id = 1
       `,
+      prisma.$queryRaw<Array<{ count: number }>>`
+        SELECT COALESCE(array_length("slideImages", 1), 0)::int AS count
+        FROM "SiteConfig"
+        WHERE id = 1
+      `,
     ])
 
     if (!config) return null
@@ -307,7 +311,10 @@ async function fetchSiteDataRaw(options?: FetchOptions): Promise<SiteData | null
     const data = toSiteData(
       {
         ...config,
-        slideImages: DEFAULT_SLIDE_IMAGES.map((_, index) => `/api/site/slides/${index}/image`),
+        slideImages: Array.from(
+          { length: Number(slideCounts[0]?.count ?? 0) },
+          (_, index) => `/api/site/slides/${index}/image`
+        ),
         about: aboutRows[0]?.about ?? {},
       },
       products.map((product) => {

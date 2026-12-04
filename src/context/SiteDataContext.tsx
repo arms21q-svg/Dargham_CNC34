@@ -26,7 +26,7 @@ import {
   loadSiteDataFresh,
   loginWithApi,
   mergePublishWithServerCatalog,
-  omitUnchangedEmbeddedMedia,
+  slimPublishMedia,
   publishSiteData,
   purgeStaleClientCache,
   saveSiteDataLocal,
@@ -88,6 +88,19 @@ function patchData(prev: SiteData, patch: Partial<SiteData>): SiteData {
   }
 }
 
+function productMediaChanged(prev: Product | undefined, next: Product) {
+  if (!prev) return true
+  if ((prev.image ?? '') !== (next.image ?? '')) return true
+  const previousImages = prev.images ?? []
+  const nextImages = next.images ?? []
+  if (previousImages.length !== nextImages.length) return true
+  if (previousImages.some((url, index) => url !== nextImages[index])) return true
+  return (
+    (prev.attachment?.data ?? '') !== (next.attachment?.data ?? '') ||
+    (prev.attachment?.name ?? '') !== (next.attachment?.name ?? '')
+  )
+}
+
 export function SiteDataProvider({
   children,
   initialSiteData = null,
@@ -104,6 +117,7 @@ export function SiteDataProvider({
   const [isAdmin, setIsAdmin] = useState(false)
   const [adminRole, setAdminRoleState] = useState<string | null>(null)
   const skipLocalSaveRef = useRef(false)
+  const dirtyMediaRef = useRef(new Set<string>())
 
   // Hydrate auth before children's useEffect redirects (layout effects run parent→… wait: child-first).
   // Parent useLayoutEffect still runs before child's useEffect, which stops the login↔admin loop.
@@ -318,7 +332,18 @@ export function SiteDataProvider({
   }, [])
 
   const updateHome = useCallback((home: Partial<HomeSettings>) => {
-    setSiteData((prev) => patchData(prev, { home: { ...prev.home, ...home } }))
+    setSiteData((prev) => {
+      const nextSlides = home.slideImages
+      const prevSlides = prev.home?.slideImages ?? []
+      if (
+        nextSlides &&
+        (nextSlides.length !== prevSlides.length ||
+          nextSlides.some((url, index) => url !== prevSlides[index]))
+      ) {
+        dirtyMediaRef.current.add('home')
+      }
+      return patchData(prev, { home: { ...prev.home, ...home } })
+    })
   }, [])
 
   const updateContact = useCallback((contact: Partial<ContactSettings>) => {
@@ -330,6 +355,7 @@ export function SiteDataProvider({
   }, [])
 
   const addProduct = useCallback((product: Product) => {
+    dirtyMediaRef.current.add(product.id)
     setSiteData((prev) => {
       if (prev.products.some((p) => p.id === product.id)) {
         return patchData(prev, {
@@ -342,6 +368,7 @@ export function SiteDataProvider({
 
   const addProducts = useCallback((items: Product[]) => {
     if (items.length === 0) return
+    for (const item of items) dirtyMediaRef.current.add(item.id)
     setSiteData((prev) => {
       const byId = new Map(prev.products.map((p) => [p.id, p]))
       for (const item of items) {
@@ -352,11 +379,13 @@ export function SiteDataProvider({
   }, [])
 
   const updateProduct = useCallback((product: Product) => {
-    setSiteData((prev) =>
-      patchData(prev, {
+    setSiteData((prev) => {
+      const current = prev.products.find((item) => item.id === product.id)
+      if (productMediaChanged(current, product)) dirtyMediaRef.current.add(product.id)
+      return patchData(prev, {
         products: prev.products.map((p) => (p.id === product.id ? product : p)),
       })
-    )
+    })
   }, [])
 
   const deleteProduct = useCallback((id: string) => {
@@ -374,11 +403,15 @@ export function SiteDataProvider({
   }, [])
 
   const updateCategory = useCallback((category: PortfolioCategory) => {
-    setSiteData((prev) =>
-      patchData(prev, {
+    setSiteData((prev) => {
+      const current = prev.categories.find((item) => item.id === category.id)
+      if ((current?.image ?? '') !== (category.image ?? '')) {
+        dirtyMediaRef.current.add(`category:${category.id}`)
+      }
+      return patchData(prev, {
         categories: prev.categories.map((c) => (c.id === category.id ? category : c)),
       })
-    )
+    })
   }, [])
 
   const deleteCategory = useCallback((id: string) => {
@@ -434,9 +467,10 @@ export function SiteDataProvider({
     let payload = override ?? siteData
     if (getAuthToken()) {
       const fresh = await loadSiteDataFresh()
-      payload = omitUnchangedEmbeddedMedia(
+      payload = slimPublishMedia(
         mergePublishWithServerCatalog(payload, fresh),
-        fresh
+        fresh,
+        dirtyMediaRef.current
       )
     }
     const result = await publishSiteData(payload)

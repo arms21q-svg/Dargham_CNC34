@@ -286,59 +286,51 @@ export function mergePublishWithServerCatalog(local: SiteData, stored: SiteData)
  * Keep new/changed files, and replace images already stored in the database
  * with short proxy URLs. The server keeps the stored bytes.
  */
-export function omitUnchangedEmbeddedMedia(local: SiteData, stored: SiteData): SiteData {
-  const storedProducts = new Map((stored.products ?? []).map((product) => [product.id, product]))
-  const storedCategories = new Map((stored.categories ?? []).map((category) => [category.id, category]))
-
-  const proxyIfSame = (localUrl: string | undefined, storedUrl: string | undefined, proxy: string) => {
-    if (!localUrl?.startsWith('data:')) return localUrl
-    return localUrl === storedUrl ? proxy : localUrl
-  }
+export function slimPublishMedia(
+  local: SiteData,
+  stored: SiteData,
+  dirtyIds: ReadonlySet<string>
+): SiteData {
+  const storedIds = new Set((stored.products ?? []).map((product) => product.id))
+  const storedCategoryIds = new Set((stored.categories ?? []).map((category) => category.id))
 
   return {
     ...local,
     products: (local.products ?? []).map((product) => {
-      const db = storedProducts.get(product.id)
-      if (!db) return product
-      const attachment =
-        product.attachment?.data?.startsWith('data:') && product.attachment.data === db.attachment?.data
-          ? {
-              ...product.attachment,
-              data: `/api/products/${encodeURIComponent(product.id)}/attachment`,
-            }
-          : product.attachment
+      if (!storedIds.has(product.id) || dirtyIds.has(product.id)) return product
       return {
         ...product,
-        image:
-          proxyIfSame(product.image, db.image, proxyProductImage(product.id)) ?? product.image,
-        images: (product.images ?? []).map(
-          (url, index) =>
-            proxyIfSame(url, db.images?.[index], proxyProductImage(product.id, index)) ?? url
+        image: product.image?.startsWith('data:') ? proxyProductImage(product.id) : product.image,
+        images: (product.images ?? []).map((url, index) =>
+          url?.startsWith('data:') ? proxyProductImage(product.id, index) : url
         ),
-        attachment,
+        attachment:
+          product.attachment?.data?.startsWith('data:')
+            ? {
+                ...product.attachment,
+                data: `/api/products/${encodeURIComponent(product.id)}/attachment`,
+              }
+            : product.attachment,
       }
     }),
     categories: (local.categories ?? []).map((category) => {
-      const db = storedCategories.get(category.id)
-      if (!db) return category
+      if (!storedCategoryIds.has(category.id) || dirtyIds.has(`category:${category.id}`)) {
+        return category
+      }
+      if (!category.image?.startsWith('data:')) return category
       return {
         ...category,
-        image:
-          proxyIfSame(
-            category.image,
-            db.image,
-            `/api/categories/${encodeURIComponent(category.id)}/image`
-          ) ?? category.image,
+        image: `/api/categories/${encodeURIComponent(category.id)}/image`,
       }
     }),
-    home: {
-      ...local.home,
-      slideImages: (local.home?.slideImages ?? []).map(
-        (url, index) =>
-          proxyIfSame(url, stored.home?.slideImages?.[index], `/api/site/slides/${index}/image`) ??
-          url
-      ),
-    },
+    home: dirtyIds.has('home')
+      ? local.home
+      : {
+          ...local.home,
+          slideImages: (local.home?.slideImages ?? []).map((url, index) =>
+            url?.startsWith('data:') ? `/api/site/slides/${index}/image` : url
+          ),
+        },
   }
 }
 

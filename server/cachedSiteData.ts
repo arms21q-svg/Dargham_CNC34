@@ -79,6 +79,8 @@ type FetchOptions = {
   publicCatalog?: boolean
   /** Layout bootstrap — smallest payload (under Next.js 2MB data cache limit) */
   bootstrap?: boolean
+  /** API responses: do not read base64 image columns (they exceed the platform limit). */
+  omitMediaBlobs?: boolean
 }
 
 type LegacyProductRow = {
@@ -240,18 +242,49 @@ async function fetchProducts(options: FetchOptions): Promise<ProductMapperInput[
     })
   }
 
-  const select = withAttachments
-    ? {
-        ...ADMIN_PRODUCT_SELECT_BASE,
-        attachmentData: true,
-        ...ATTACHMENT_META_SELECT,
-      }
-    : ADMIN_PRODUCT_SELECT_BASE
+  if (options.omitMediaBlobs) {
+    const lightRows = await prisma.product.findMany({
+      orderBy: { sortOrder: 'asc' },
+      select: {
+        id: true,
+        titleAr: true,
+        titleEn: true,
+        descriptionAr: true,
+        descriptionEn: true,
+        category: true,
+        categoryId: true,
+        displayNumber: true,
+        materialsAr: true,
+        materialsEn: true,
+        dimensionsAr: true,
+        dimensionsEn: true,
+        featured: true,
+        published: true,
+        colors: true,
+        sortOrder: true,
+        ...(withAttachments ? ATTACHMENT_META_SELECT : {}),
+      },
+    })
+    return lightRows.map((row) => ({
+      ...row,
+      image: '',
+      images: [] as string[],
+    }))
+  }
 
-  return prisma.product.findMany({
+  const select = withAttachments
+      ? {
+          ...ADMIN_PRODUCT_SELECT_BASE,
+          attachmentData: true,
+          ...ATTACHMENT_META_SELECT,
+        }
+      : ADMIN_PRODUCT_SELECT_BASE
+
+  const rows = await prisma.product.findMany({
     orderBy: { sortOrder: 'asc' },
     select,
   })
+  return rows
 }
 
 async function fetchSiteDataRaw(options?: FetchOptions): Promise<SiteData | null> {
@@ -268,7 +301,34 @@ async function fetchSiteDataRaw(options?: FetchOptions): Promise<SiteData | null
     if (!config) return null
 
     const { toSiteData } = await import('./mappers')
-    return toSiteData(config, products, managers, categories)
+    const data = toSiteData(config, products, managers, categories)
+    if (!options?.omitMediaBlobs) return data
+
+    const slideCount = config.slideImages?.length ?? 0
+    return {
+      ...data,
+      home: {
+        ...data.home,
+        slideImages: Array.from({ length: slideCount }, (_, index) => `/api/site/slides/${index}/image`),
+      },
+      categories: (data.categories ?? []).map((category) => ({
+        ...category,
+        image: category.image?.startsWith('data:')
+          ? `/api/categories/${encodeURIComponent(category.id)}/image`
+          : category.image,
+      })),
+      products: data.products.map((product) => ({
+        ...product,
+        image: `/api/products/${encodeURIComponent(product.id)}/image`,
+        images: [`/api/products/${encodeURIComponent(product.id)}/image`],
+        attachment: product.attachment?.name?.trim()
+          ? {
+              ...product.attachment,
+              data: `/api/products/${encodeURIComponent(product.id)}/attachment`,
+            }
+          : product.attachment,
+      })),
+    }
   } catch (error) {
     if (isMissingCategoriesSchema(error)) {
       return fetchSiteDataLegacy(options)
@@ -282,8 +342,8 @@ async function fetchSiteDataRaw(options?: FetchOptions): Promise<SiteData | null
 }
 
 /** Bypass any cache — read directly from DB (e.g. right after publish). */
-export async function fetchSiteDataFresh(): Promise<SiteData | null> {
-  return fetchSiteDataRaw()
+export async function fetchSiteDataFresh(options?: FetchOptions): Promise<SiteData | null> {
+  return fetchSiteDataRaw(options)
 }
 
 /** Full site payload for admin API — per-request dedupe only (payload may exceed 2MB data cache). */

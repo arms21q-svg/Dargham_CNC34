@@ -84,16 +84,6 @@ function sameStringArray(a: string[] | undefined, b: string[] | undefined): bool
   return left.every((v, i) => v === right[i])
 }
 
-function applyStoredCategoryMedia(
-  row: CategoryRow,
-  prev: { image: string }
-): CategoryRow {
-  return {
-    ...row,
-    image: preserveStoredMedia(row.image, prev.image),
-  }
-}
-
 function categoryContentEqual(
   prev: {
     slug: string
@@ -101,7 +91,7 @@ function categoryContentEqual(
     titleEn: string
     descriptionAr: string
     descriptionEn: string
-    image: string
+    image?: string
     enabled: boolean
     sortOrder: number
   },
@@ -113,7 +103,7 @@ function categoryContentEqual(
     prev.titleEn === next.titleEn &&
     prev.descriptionAr === next.descriptionAr &&
     prev.descriptionEn === next.descriptionEn &&
-    prev.image === next.image &&
+    (!next.image || isProxyMediaUrl(next.image) || prev.image === next.image) &&
     prev.enabled === next.enabled &&
     prev.sortOrder === next.sortOrder
   )
@@ -128,8 +118,8 @@ function productContentEqual(
     category: string
     categoryId: string | null
     displayNumber: number
-    image: string
-    images: string[]
+    image?: string
+    images?: string[]
     materialsAr: string
     materialsEn: string
     dimensionsAr: string
@@ -153,8 +143,10 @@ function productContentEqual(
     prev.category === next.category &&
     (prev.categoryId ?? null) === (next.categoryId ?? null) &&
     prev.displayNumber === next.displayNumber &&
-    prev.image === next.image &&
-    sameStringArray(prev.images, next.images) &&
+    (!next.image || isProxyMediaUrl(next.image) || prev.image === next.image) &&
+    (next.images === undefined ||
+      next.images.every((url) => !url || isProxyMediaUrl(url)) ||
+      sameStringArray(prev.images, next.images)) &&
     prev.materialsAr === next.materialsAr &&
     prev.materialsEn === next.materialsEn &&
     prev.dimensionsAr === next.dimensionsAr &&
@@ -163,11 +155,47 @@ function productContentEqual(
     prev.published === next.published &&
     sameStringArray(prev.colors, next.colors) &&
     prev.sortOrder === next.sortOrder &&
-    (prev.attachmentData ?? '') === (next.attachmentData ?? '') &&
+    attachmentUnchanged(prev, next)
+  )
+}
+
+function attachmentUnchanged(
+  prev: {
+    attachmentData?: string
+    attachmentName?: string
+    attachmentMime?: string
+    attachmentSize?: number
+  },
+  next: ProductRow
+): boolean {
+  const incoming = next.attachmentData ?? ''
+  const keepStored = !incoming || isProxyMediaUrl(incoming) || incoming.includes('/attachment')
+  if (!keepStored) return false
+  return (
     (prev.attachmentName ?? '') === (next.attachmentName ?? '') &&
     (prev.attachmentMime ?? '') === (next.attachmentMime ?? '') &&
     (prev.attachmentSize ?? 0) === (next.attachmentSize ?? 0)
   )
+}
+
+function withoutCategoryImage(row: CategoryRow): CategoryRow {
+  const next = { ...row }
+  delete (next as { image?: string }).image
+  return next
+}
+
+function withoutProxyMedia(row: ProductRow, mergedStored: boolean): ProductRow {
+  const next = { ...row }
+  if (!mergedStored || !next.image || isProxyMediaUrl(next.image)) {
+    delete (next as { image?: string }).image
+  }
+  if (!mergedStored || !(next.images ?? []).some((url) => url && !isProxyMediaUrl(url))) {
+    delete (next as { images?: string[] }).images
+  }
+  if (!next.attachmentData?.startsWith('data:')) {
+    delete (next as { attachmentData?: string }).attachmentData
+  }
+  return next
 }
 
 function stripAttachmentFields<T extends Record<string, unknown>>(row: T): T {
@@ -227,6 +255,16 @@ export async function syncSiteDataToDb(
 
   const attachmentsEnabled = await attachmentColumnsExist()
 
+  const incomingSlides = body.home?.slideImages ?? []
+  const slidesNeedStored = incomingSlides.some((url) => url && !isProxyMediaUrl(url))
+  const productsNeedingMedia = products.filter(
+    (product) =>
+      (product.image && !isProxyMediaUrl(product.image)) ||
+      (product.images ?? []).some((url) => url && !isProxyMediaUrl(url)) ||
+      Boolean(product.attachmentData?.startsWith('data:'))
+  )
+  const mediaIds = productsNeedingMedia.map((product) => product.id)
+
   const existingProductSelect = {
     id: true,
     titleAr: true,
@@ -236,8 +274,6 @@ export async function syncSiteDataToDb(
     category: true,
     categoryId: true,
     displayNumber: true,
-    image: true,
-    images: true,
     materialsAr: true,
     materialsEn: true,
     dimensionsAr: true,
@@ -248,7 +284,6 @@ export async function syncSiteDataToDb(
     sortOrder: true,
     ...(attachmentsEnabled
       ? {
-          attachmentData: true,
           attachmentName: true,
           attachmentMime: true,
           attachmentSize: true,
@@ -260,7 +295,7 @@ export async function syncSiteDataToDb(
     await Promise.all([
     prisma.siteConfig.findUnique({
       where: { id: 1 },
-      select: { slideImages: true },
+      select: slidesNeedStored ? { slideImages: true } : { id: true },
     }),
     prisma.product.findMany({
       select: existingProductSelect,
@@ -285,7 +320,6 @@ export async function syncSiteDataToDb(
         titleEn: true,
         descriptionAr: true,
         descriptionEn: true,
-        image: true,
         enabled: true,
         sortOrder: true,
       },
@@ -321,12 +355,36 @@ export async function syncSiteDataToDb(
   }
 
   const configData = configFromSiteData(body, passwordHash)
-  if (existingConfig?.slideImages?.length) {
-    configData.slideImages = preserveStoredGallery(
-      configData.slideImages,
-      existingConfig.slideImages
-    )
+  const storedSlides = Array.isArray(
+    (existingConfig as { slideImages?: unknown } | null)?.slideImages
+  )
+    ? ((existingConfig as { slideImages: string[] }).slideImages)
+    : undefined
+  if (!slidesNeedStored) {
+    delete (configData as { slideImages?: string[] }).slideImages
+  } else if (storedSlides?.length) {
+    configData.slideImages = preserveStoredGallery(configData.slideImages, storedSlides)
   }
+
+  const storedMedia = mediaIds.length
+    ? await prisma.product.findMany({
+        where: { id: { in: mediaIds } },
+        select: {
+          id: true,
+          image: true,
+          images: true,
+          ...(attachmentsEnabled
+            ? {
+                attachmentData: true,
+                attachmentName: true,
+                attachmentMime: true,
+                attachmentSize: true,
+              }
+            : {}),
+        },
+      })
+    : []
+  const storedMediaById = new Map(storedMedia.map((row) => [row.id, row]))
 
   const prevProductById = new Map(existingProducts.map((p) => [p.id, p]))
   const prevManagerById = new Map(existingManagers.map((m) => [m.id, m]))
@@ -351,13 +409,14 @@ export async function syncSiteDataToDb(
 
   for (const c of normalizedCategories) {
     const prev = prevCategoryById.get(c.id)
-    const row = prev ? applyStoredCategoryMedia(c, prev) : c
+    const imageIsProxy = !c.image || isProxyMediaUrl(c.image)
+    const row = imageIsProxy ? { ...c, image: '' } : c
     if (!prev) {
       categoriesToCreate.push(row)
       continue
     }
-    if (categoryContentEqual(prev, row)) continue
-    categoriesToUpdate.push(row)
+    if (categoryContentEqual(prev, c)) continue
+    categoriesToUpdate.push(imageIsProxy ? withoutCategoryImage(c) : c)
   }
 
   const productsToCreate: ProductRow[] = []
@@ -366,20 +425,21 @@ export async function syncSiteDataToDb(
 
   for (const p of products) {
     const prev = prevProductById.get(p.id)
-    let row = prev ? applyStoredProductMedia(p, prev) : p
+    const stored = storedMediaById.get(p.id)
+    let row = stored ? applyStoredProductMedia(p, stored) : p
     if (
-      prev &&
+      stored &&
       attachmentsEnabled &&
-      row.attachmentData?.includes('/attachment') &&
-      'attachmentData' in prev &&
-      prev.attachmentData
+      p.attachmentData?.includes('/attachment') &&
+      'attachmentData' in stored &&
+      stored.attachmentData
     ) {
       row = {
         ...row,
-        attachmentData: prev.attachmentData,
-        attachmentName: prev.attachmentName || row.attachmentName,
-        attachmentMime: prev.attachmentMime || row.attachmentMime,
-        attachmentSize: prev.attachmentSize || row.attachmentSize,
+        attachmentData: stored.attachmentData,
+        attachmentName: stored.attachmentName || row.attachmentName,
+        attachmentMime: stored.attachmentMime || row.attachmentMime,
+        attachmentSize: stored.attachmentSize || row.attachmentSize,
       }
     }
     if (!prev) {
@@ -387,9 +447,9 @@ export async function syncSiteDataToDb(
       if (row.image && !isProxyMediaUrl(row.image)) needsReindex.push(row.id)
       continue
     }
-    if (productContentEqual(prev, row)) continue
-    productsToUpdate.push(row)
-    if (prev.image !== row.image && row.image && !isProxyMediaUrl(row.image)) {
+    if (productContentEqual(prev, row) && !stored) continue
+    productsToUpdate.push(withoutProxyMedia(row, Boolean(stored)))
+    if (stored && row.image && !isProxyMediaUrl(row.image) && stored.image !== row.image) {
       needsReindex.push(row.id)
     }
   }
@@ -462,8 +522,7 @@ export async function syncSiteDataToDb(
 
       if (productsToUpdate.length > 0) {
         await runInBatches(productsToUpdate, WRITE_BATCH_SIZE, (p) => {
-          const prev = prevProductById.get(p.id)!
-          const imageChanged = prev.image !== p.image
+          const imageChanged = Boolean(p.image && !isProxyMediaUrl(p.image))
           return tx.product.update({
             where: { id: p.id },
             data: imageChanged

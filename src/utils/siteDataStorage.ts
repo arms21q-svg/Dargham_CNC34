@@ -621,12 +621,16 @@ export async function publishSiteData(
         error?: string
         data?: SiteData
       } = {}
+      const raw = await res.text()
       try {
-        json = (await res.json()) as typeof json
+        json = raw ? (JSON.parse(raw) as typeof json) : {}
       } catch {
+        const tooLarge = res.status === 413 || res.status === 500
         return {
           ok: false,
-          message: `فشل النشر (رمز ${res.status}) — أعد المحاولة`,
+          message: tooLarge
+            ? 'السيرفر رفض النشر لأن حجم البيانات كبير. انتظر دقيقة ثم أعد النشر، أو انشر عدداً أقل من الأعمال في كل مرة'
+            : `فشل النشر (رمز ${res.status}) — أعد المحاولة`,
         }
       }
 

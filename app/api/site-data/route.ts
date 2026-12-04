@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@server/db'
 import { fetchSiteDataFresh, getCachedPublicCatalogData, getCachedSiteData } from '@server/cachedSiteData'
 import { lightPublicSiteData } from '@server/lightSiteData'
-import { scheduleProductImageReindex, ensureProductImageIndex } from '@server/imageIndex'
+import { scheduleProductImageReindex } from '@server/imageIndex'
 import { syncSiteDataToDb } from '@server/syncSiteData'
 import { verifyBearerHeader } from '@server/vercelAuth'
 import type { SiteData } from '@/types/siteData'
@@ -147,25 +147,8 @@ export async function PUT(req: NextRequest) {
 
     const sync = await syncSiteDataToDb(body, passwordHash)
 
-    const inlineReindexLimit = 12
     if (sync.needsReindex.length > 0) {
-      if (sync.needsReindex.length <= inlineReindexLimit && sync.changedProducts <= 20) {
-        try {
-          const indexResult = await ensureProductImageIndex({
-            forceIds: sync.needsReindex,
-            limit: inlineReindexLimit,
-            deadline: Date.now() + 20_000,
-          })
-          console.info('[publish] image index', indexResult)
-        } catch (indexErr) {
-          console.warn('[publish] inline index failed — scheduling retry', indexErr)
-          scheduleProductImageReindex(sync.needsReindex)
-        }
-      } else {
-        scheduleProductImageReindex(sync.needsReindex)
-      }
-    } else if (sync.changedProducts <= 20) {
-      void ensureProductImageIndex({ limit: 40, deadline: Date.now() + 15_000 }).catch(() => {})
+      scheduleProductImageReindex(sync.needsReindex)
     }
 
     try {
@@ -179,7 +162,6 @@ export async function PUT(req: NextRequest) {
       {
         ok: true,
         message: 'تم النشر على قاعدة البيانات',
-        data: sanitizePublicSiteData(body),
         meta: {
           changedProducts: sync.changedProducts,
           changedManagers: sync.changedManagers,

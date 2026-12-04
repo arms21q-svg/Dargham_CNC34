@@ -282,6 +282,66 @@ export function mergePublishWithServerCatalog(local: SiteData, stored: SiteData)
   }
 }
 
+/**
+ * Keep new/changed files, and replace images already stored in the database
+ * with short proxy URLs. The server keeps the stored bytes.
+ */
+export function omitUnchangedEmbeddedMedia(local: SiteData, stored: SiteData): SiteData {
+  const storedProducts = new Map((stored.products ?? []).map((product) => [product.id, product]))
+  const storedCategories = new Map((stored.categories ?? []).map((category) => [category.id, category]))
+
+  const proxyIfSame = (localUrl: string | undefined, storedUrl: string | undefined, proxy: string) => {
+    if (!localUrl?.startsWith('data:')) return localUrl
+    return localUrl === storedUrl ? proxy : localUrl
+  }
+
+  return {
+    ...local,
+    products: (local.products ?? []).map((product) => {
+      const db = storedProducts.get(product.id)
+      if (!db) return product
+      const attachment =
+        product.attachment?.data?.startsWith('data:') && product.attachment.data === db.attachment?.data
+          ? {
+              ...product.attachment,
+              data: `/api/products/${encodeURIComponent(product.id)}/attachment`,
+            }
+          : product.attachment
+      return {
+        ...product,
+        image:
+          proxyIfSame(product.image, db.image, proxyProductImage(product.id)) ?? product.image,
+        images: (product.images ?? []).map(
+          (url, index) =>
+            proxyIfSame(url, db.images?.[index], proxyProductImage(product.id, index)) ?? url
+        ),
+        attachment,
+      }
+    }),
+    categories: (local.categories ?? []).map((category) => {
+      const db = storedCategories.get(category.id)
+      if (!db) return category
+      return {
+        ...category,
+        image:
+          proxyIfSame(
+            category.image,
+            db.image,
+            `/api/categories/${encodeURIComponent(category.id)}/image`
+          ) ?? category.image,
+      }
+    }),
+    home: {
+      ...local.home,
+      slideImages: (local.home?.slideImages ?? []).map(
+        (url, index) =>
+          proxyIfSame(url, stored.home?.slideImages?.[index], `/api/site/slides/${index}/image`) ??
+          url
+      ),
+    },
+  }
+}
+
 function preserveAdminCredentials(result: SiteData, candidates: SiteData[]): SiteData {
   const emailFromResult = result.settings.adminEmail?.trim()
   const emailFromToken = getAdminEmailFromToken()
@@ -547,6 +607,22 @@ function hasEmbedded(value?: string) {
   return Boolean(value?.startsWith('data:'))
 }
 
+function largestEmbeddedChars(data: SiteData): number {
+  let max = 0
+  const consider = (url?: string) => {
+    if (url && url.startsWith('data:') && url.length > max) max = url.length
+  }
+  for (const product of data.products ?? []) {
+    consider(product.image)
+    for (const url of product.images ?? []) consider(url)
+    consider(product.attachment?.data)
+  }
+  for (const category of data.categories ?? []) consider(category.image)
+  for (const url of data.home?.slideImages ?? []) consider(url)
+  consider(data.about?.image)
+  return max
+}
+
 function proxyProductImage(id: string, index = 0) {
   const base = `/api/products/${encodeURIComponent(id)}/image`
   return index > 0 ? `${base}?i=${index}` : base
@@ -670,7 +746,7 @@ export async function publishSiteData(
   const sizeBeforeCompress = estimated
   let didCompress = false
 
-  if (embeddedCount > 0 && estimated > MAX_PUBLISH_CHARS - 50_000) {
+  if (embeddedCount > 0 && (estimated > 800_000 || largestEmbeddedChars(payload) > 500_000)) {
     try {
       const { prepareSiteDataForPublish } = await import('./publishCompress')
       payload = await prepareSiteDataForPublish(payload)
@@ -682,13 +758,28 @@ export async function publishSiteData(
     }
   }
 
-  if (estimated > MAX_PUBLISH_CHARS) {
+  const oversizedAttachment = (payload.products ?? []).find(
+    (product) => (product.attachment?.data?.length ?? 0) > 1_500_000
+  )
+  if (oversizedAttachment) {
     return {
       ok: false,
-      message:
-        embeddedCount > 0
-          ? `حجم البيانات كبير جداً (${embeddedCount} صورة) حتى بعد الضغط. انشر على دفعات (20–25 عمل) أو استخدم صوراً أقل دقة`
-          : 'حجم البيانات كبير جداً للنشر',
+      message: `ملف «${oversizedAttachment.attachment?.name || oversizedAttachment.title?.ar || 'المرفق'}» كبير جداً. استخدم ملفاً أصغر من 1.5 ميغابايت`,
+    }
+  }
+
+  if (estimated > MAX_PUBLISH_CHARS) {
+    const heavyCount = (payload.products ?? []).filter(
+      (product) =>
+        hasEmbedded(product.image) ||
+        (product.images ?? []).some((url) => hasEmbedded(url)) ||
+        hasEmbedded(product.attachment?.data)
+    ).length
+    if (heavyCount <= 1) {
+      return {
+        ok: false,
+        message: 'صورة هذا المنتج ما زالت كبيرة بعد الضغط. اختر صورة أصغر ثم أعد النشر',
+      }
     }
   }
 

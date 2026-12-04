@@ -25,8 +25,8 @@ import {
   loadSiteData,
   loadSiteDataFresh,
   loginWithApi,
-  mergePublishPayload,
   mergePublishWithServerCatalog,
+  omitUnchangedEmbeddedMedia,
   publishSiteData,
   purgeStaleClientCache,
   saveSiteDataLocal,
@@ -434,7 +434,10 @@ export function SiteDataProvider({
     let payload = override ?? siteData
     if (getAuthToken()) {
       const fresh = await loadSiteDataFresh()
-      payload = mergePublishWithServerCatalog(mergePublishPayload(payload, fresh), fresh)
+      payload = omitUnchangedEmbeddedMedia(
+        mergePublishWithServerCatalog(payload, fresh),
+        fresh
+      )
     }
     const result = await publishSiteData(payload)
     if (result.ok) {

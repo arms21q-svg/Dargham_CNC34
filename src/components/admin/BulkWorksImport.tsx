@@ -8,6 +8,11 @@ import UploadProgressBar from './UploadProgressBar'
 
 const MAX_BULK = 100
 
+/** JPEG data URLs share the same header. Compare length + ending bytes, not the prefix. */
+function imageContentKey(src: string): string {
+  return `${src.length}:${src.slice(-96)}`
+}
+
 export type BulkWorkDraft = {
   id: string
   image: string
@@ -48,7 +53,7 @@ export default function BulkWorksImport({
     for (const p of products) {
       if (p.categoryId !== categoryId) continue
       for (const src of [p.image, ...(p.images ?? [])]) {
-        if (src?.startsWith('data:')) fps.add(src.slice(0, 120))
+        if (src?.startsWith('data:')) fps.add(imageContentKey(src))
       }
     }
     return fps
@@ -71,6 +76,7 @@ export default function BulkWorksImport({
       const added: BulkWorkDraft[] = []
       const seen = new Set(drafts.map((d) => d.fingerprint))
       let skipped = 0
+      let firstError = ''
 
       for (let i = 0; i < list.length; i++) {
         const file = list[i]!
@@ -83,7 +89,7 @@ export default function BulkWorksImport({
           }
 
           const image = await fileToDataUrl(file, { maxSide: 800, quality: 0.62 })
-          if (existingFingerprints.has(image.slice(0, 120))) {
+          if (existingFingerprints.has(imageContentKey(image))) {
             skipped++
             setProgress({ done: i + 1, total: list.length })
             continue
@@ -101,13 +107,19 @@ export default function BulkWorksImport({
             fingerprint,
           })
         } catch (fileErr) {
+          if (!firstError) {
+            firstError = fileErr instanceof Error ? fileErr.message : 'تعذر معالجة الصورة'
+          }
           console.warn('[bulk] skip file', fileErr)
         }
         setProgress({ done: i + 1, total: list.length })
       }
 
       if (added.length === 0) {
-        setError(skipped > 0 ? 'جميع الصور المختارة مكررة أو تعذر معالجتها' : 'تعذر رفع الصور')
+        setError(
+          firstError ||
+            (skipped > 0 ? 'الصورة مكررة وموجودة مسبقاً في هذا التصنيف' : 'تعذر رفع الصورة')
+        )
         return
       }
 
@@ -189,7 +201,7 @@ export default function BulkWorksImport({
       </div>
 
       <p className="mb-3 text-xs text-gray-500 dark:text-gray-400">
-        اختر عدة صور من جهازك — يُنشأ عمل لكل صورة ويرتبط بالتصنيف المحدد تلقائياً
+        اختر صورة واحدة أو أكثر من جهازك — يُنشأ عمل لكل صورة ويرتبط بالتصنيف المحدد تلقائياً
       </p>
 
       <div className="mb-4 space-y-2">
@@ -199,7 +211,7 @@ export default function BulkWorksImport({
           disabled={loading || saving || drafts.length >= MAX_BULK}
           className="btn-primary text-sm disabled:opacity-60"
         >
-          {loading ? 'جاري الرفع...' : 'اختيار صور متعددة من الجهاز'}
+          {loading ? 'جاري الرفع...' : 'اختيار صورة أو أكثر من الجهاز'}
         </button>
         <input
           ref={fileRef}
@@ -317,7 +329,13 @@ export default function BulkWorksImport({
           disabled={drafts.length === 0 || saving || loading}
           className="btn-primary disabled:opacity-60"
         >
-          {saving ? 'جاري الحفظ...' : drafts.length > 0 ? `حفظ ${drafts.length} أعمال` : 'حفظ'}
+          {saving
+            ? 'جاري الحفظ...'
+            : drafts.length === 1
+              ? 'حفظ العمل'
+              : drafts.length > 1
+                ? `حفظ ${drafts.length} أعمال`
+                : 'حفظ'}
         </button>
         <button type="button" onClick={onCancel} disabled={saving || loading} className="btn-secondary">
           إلغاء

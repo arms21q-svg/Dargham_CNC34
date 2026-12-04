@@ -1,7 +1,6 @@
 'use client'
 
-import Image from 'next/image'
-import { useMemo, type ImgHTMLAttributes } from 'react'
+import { useMemo, useState, type ImgHTMLAttributes } from 'react'
 import { autoImageAlt } from '../lib/seo'
 import { apiUrl } from '../utils/apiBase'
 import { isRemoteHttpUrl } from '../utils/images'
@@ -21,20 +20,41 @@ function resolveImageSrc(src: string): string {
   return src
 }
 
-function shouldUseNativeImg(src: string) {
-  return !src || src.startsWith('data:') || src.startsWith('blob:')
+function MissingImage({ className }: { className?: string }) {
+  return (
+    <span
+      role="img"
+      aria-label="الصورة غير متوفرة"
+      className={`flex h-full min-h-16 w-full items-center justify-center bg-gray-100 px-3 text-center text-xs text-gray-500 dark:bg-gray-800 dark:text-gray-400 ${className ?? ''}`}
+    >
+      الصورة غير متوفرة
+    </span>
+  )
 }
 
-/**
- * Uses next/image with a custom loader for URLs; native img only for data/blob uploads.
- */
+export function SafeImg({ src, alt, className, ...rest }: ImgHTMLAttributes<HTMLImageElement>) {
+  const [failed, setFailed] = useState(false)
+  if (!src || failed) return <MissingImage className={className} />
+  return (
+    <img
+      src={src}
+      alt={alt}
+      className={className}
+      {...rest}
+      onError={() => setFailed(true)}
+    />
+  )
+}
+
+/** Shows the stored image, or a visible placeholder when the file is missing. */
 export default function OptimizedImage({
   src,
   alt,
   width = 800,
   height,
-  sizes = '(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw',
+  sizes: _sizes,
   priority = false,
+  widths: _widths,
   className,
   ...rest
 }: OptimizedImageProps) {
@@ -42,33 +62,18 @@ export default function OptimizedImage({
   const safeAlt = useMemo(() => autoImageAlt(resolvedSrc, alt), [resolvedSrc, alt])
   const aspectHeight = height ?? Math.round(width * 0.75)
 
-  if (shouldUseNativeImg(resolvedSrc)) {
-    return (
-      <img
-        src={resolvedSrc}
-        alt={safeAlt}
-        className={className}
-        loading={priority ? 'eager' : 'lazy'}
-        decoding="async"
-        fetchPriority={priority ? 'high' : 'auto'}
-        referrerPolicy={isRemoteHttpUrl(resolvedSrc) ? 'no-referrer' : undefined}
-        width={width}
-        height={aspectHeight}
-        {...rest}
-      />
-    )
-  }
-
   return (
-    <Image
+    <SafeImg
       src={resolvedSrc}
       alt={safeAlt}
+      className={className}
+      loading={priority ? 'eager' : 'lazy'}
+      decoding="async"
+      fetchPriority={priority ? 'high' : 'auto'}
+      referrerPolicy={isRemoteHttpUrl(resolvedSrc) ? 'no-referrer' : undefined}
       width={width}
       height={aspectHeight}
-      sizes={sizes}
-      priority={priority}
-      className={className}
-      quality={priority ? 78 : 65}
+      {...rest}
     />
   )
 }

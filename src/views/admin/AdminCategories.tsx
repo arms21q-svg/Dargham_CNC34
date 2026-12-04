@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from 'react'
 import type { PortfolioCategory, Product, SiteData } from '../../types/siteData'
+import { SafeImg } from '../../components/OptimizedImage'
 import { useSiteData } from '../../context/SiteDataContext'
 import AdminSaveBar from '../../components/admin/AdminSaveBar'
 import BulkWorksImport from '../../components/admin/BulkWorksImport'
@@ -732,7 +733,7 @@ export default function AdminCategories() {
                         aria-label={`تحديد ${p.title.ar || p.title.en}`}
                       />
                       {p.image && (
-                        <img
+                        <SafeImg
                           src={p.image}
                           alt=""
                           className="h-10 w-10 shrink-0 rounded-lg object-cover"

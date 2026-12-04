@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import OptimizedImage from './OptimizedImage'
+import OptimizedImage, { SafeImg } from './OptimizedImage'
 
 interface ProductGalleryProps {
   images: string[]
@@ -199,7 +199,7 @@ function Lightbox({
           </button>
         </>
       )}
-      <img
+      <SafeImg
         src={images[index]}
         alt={`${alt} — ${index + 1}`}
         className="max-h-[90vh] max-w-full object-contain"

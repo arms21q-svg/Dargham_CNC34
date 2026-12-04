@@ -1,6 +1,7 @@
 'use client'
 
 import { useRef, useState } from 'react'
+import { SafeImg } from '../OptimizedImage'
 import { fileToDataUrl } from '../../utils/imageFile'
 
 interface ImagePickerProps {
@@ -95,7 +96,7 @@ export default function ImagePicker({ value, onChange, label = 'الصورة' }:
             </button>
           </div>
           <div className="flex h-48 items-center justify-center overflow-hidden rounded-xl bg-gray-100 ring-1 ring-gray-200 dark:bg-gray-800 dark:ring-gray-700">
-            <img
+            <SafeImg
               src={value}
               alt="معاينة"
               className="max-h-full max-w-full object-contain"

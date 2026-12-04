@@ -3,6 +3,7 @@
 import { useMemo, useRef, useState } from 'react'
 import type { Product } from '../../types/siteData'
 import { allocateDisplayNumbers, validateProductDisplayNumber } from '../../utils/categories'
+import { SafeImg } from '../OptimizedImage'
 import { fileFingerprint, fileToDataUrl } from '../../utils/imageFile'
 import UploadProgressBar from './UploadProgressBar'
 
@@ -242,7 +243,7 @@ export default function BulkWorksImport({
               key={draft.id}
               className="flex flex-col gap-3 rounded-xl border border-gray-200 bg-white p-3 dark:border-gray-700 dark:bg-gray-900 sm:flex-row sm:items-start"
             >
-              <img src={draft.image} alt="" className="h-20 w-20 shrink-0 rounded-lg object-contain bg-gray-100 dark:bg-gray-800" />
+              <SafeImg src={draft.image} alt="" className="h-20 w-20 shrink-0 rounded-lg object-contain bg-gray-100 dark:bg-gray-800" />
               <div className="grid min-w-0 flex-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
                 <div>
                   <label className="form-label text-xs">رقم العمل</label>

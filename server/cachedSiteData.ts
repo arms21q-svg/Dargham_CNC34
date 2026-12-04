@@ -245,7 +245,8 @@ async function fetchSiteDataRaw(options?: FetchOptions): Promise<SiteData | null
   const bootstrap = options?.bootstrap ?? false
 
   try {
-    const [config, managers, categories, products, aboutRows, slideCounts] = await Promise.all([
+    const [config, managers, categories, products, aboutRows, slideCounts, productMedia] =
+      await Promise.all([
       prisma.siteConfig.findUnique({
         where: { id: 1 },
         select: {
@@ -303,10 +304,34 @@ async function fetchSiteDataRaw(options?: FetchOptions): Promise<SiteData | null
         FROM "SiteConfig"
         WHERE id = 1
       `,
+      prisma.$queryRaw<Array<{ id: string; image: string; images: string[] }>>`
+        SELECT p.id,
+          CASE
+            WHEN p.image IS NULL OR btrim(p.image) = '' THEN ''
+            WHEN left(p.image, 4) = 'http' AND char_length(p.image) < 2000 THEN p.image
+            ELSE '/api/products/' || p.id || '/image'
+          END AS image,
+          COALESCE(
+            (
+              SELECT array_agg(
+                CASE
+                  WHEN u IS NULL OR btrim(u) = '' THEN ''
+                  WHEN left(u, 4) = 'http' AND char_length(u) < 2000 THEN u
+                  ELSE '/api/products/' || p.id || '/image?i=' || (ord - 1)::text
+                END
+                ORDER BY ord
+              )
+              FROM unnest(COALESCE(p.images, ARRAY[]::text[])) WITH ORDINALITY AS t(u, ord)
+            ),
+            ARRAY[]::text[]
+          ) AS images
+        FROM "Product" p
+      `,
     ])
 
     if (!config) return null
 
+    const mediaById = new Map(productMedia.map((row) => [row.id, row]))
     const { toSiteData } = await import('./mappers')
     const data = toSiteData(
       {
@@ -318,11 +343,13 @@ async function fetchSiteDataRaw(options?: FetchOptions): Promise<SiteData | null
         about: aboutRows[0]?.about ?? {},
       },
       products.map((product) => {
-        const image = `/api/products/${encodeURIComponent(product.id)}/image`
+        const media = mediaById.get(product.id)
+        const images = (media?.images ?? []).filter(Boolean)
+        const image = media?.image || images[0] || ''
         return {
           ...product,
           image,
-          images: [image],
+          images: images.length > 0 ? images : image ? [image] : [],
         }
       }),
       managers,

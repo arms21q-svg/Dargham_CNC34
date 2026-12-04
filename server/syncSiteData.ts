@@ -56,12 +56,26 @@ function preserveStoredMedia(incoming: string, stored: string): string {
   return incoming || stored
 }
 
-function preserveStoredSlides(incoming: string[], stored: string[]): string[] {
-  if (stored.length === 0) return incoming.filter(Boolean)
-  const length = Math.max(incoming.length, stored.length)
-  return Array.from({ length }, (_, index) =>
-    preserveStoredMedia(incoming[index] ?? '', stored[index] ?? '')
-  ).filter(Boolean)
+function slideProxyIndex(url: string): number | null {
+  const match = url.match(/\/api\/site\/slides\/(\d+)\/image(?:\?.*)?$/)
+  if (!match) return null
+  const index = Number(match[1])
+  return Number.isInteger(index) && index >= 0 ? index : null
+}
+
+/** Keep the stored file for a slide the admin still shows, and drop slides they removed. */
+function resolveIncomingSlides(incoming: string[], stored: string[]): string[] {
+  return incoming
+    .map((url) => {
+      const index = slideProxyIndex(url)
+      if (index != null) return stored[index] ?? ''
+      return url
+    })
+    .filter((url) => Boolean(url) && !isProxyMediaUrl(url))
+}
+
+function sameSlideList(left: string[], right: string[]): boolean {
+  return left.length === right.length && left.every((url, index) => url === right[index])
 }
 
 function preserveStoredGallery(incoming: string[], stored: string[]): string[] {
@@ -263,8 +277,7 @@ export async function syncSiteDataToDb(
 
   const attachmentsEnabled = await attachmentColumnsExist()
 
-  const incomingSlides = body.home?.slideImages ?? []
-  const slidesNeedStored = incomingSlides.some((url) => url && !isProxyMediaUrl(url))
+  const incomingSlides = Array.isArray(body.home?.slideImages) ? body.home.slideImages : null
   const productsNeedingMedia = products.filter(
     (product) =>
       (product.image && !isProxyMediaUrl(product.image)) ||
@@ -303,7 +316,7 @@ export async function syncSiteDataToDb(
     await Promise.all([
     prisma.siteConfig.findUnique({
       where: { id: 1 },
-      select: slidesNeedStored ? { slideImages: true } : { id: true },
+      select: { slideImages: true },
     }),
     prisma.product.findMany({
       select: existingProductSelect,
@@ -363,15 +376,16 @@ export async function syncSiteDataToDb(
   }
 
   const configData = configFromSiteData(body, passwordHash)
-  const storedSlides = Array.isArray(
-    (existingConfig as { slideImages?: unknown } | null)?.slideImages
-  )
-    ? ((existingConfig as { slideImages: string[] }).slideImages)
-    : undefined
-  if (!slidesNeedStored) {
+  const storedSlides = Array.isArray(existingConfig?.slideImages) ? existingConfig.slideImages : []
+  if (!incomingSlides) {
     delete (configData as { slideImages?: string[] }).slideImages
-  } else if (storedSlides?.length) {
-    configData.slideImages = preserveStoredSlides(configData.slideImages ?? [], storedSlides)
+  } else {
+    const resolvedSlides = resolveIncomingSlides(incomingSlides, storedSlides)
+    if (sameSlideList(resolvedSlides, storedSlides)) {
+      delete (configData as { slideImages?: string[] }).slideImages
+    } else {
+      configData.slideImages = resolvedSlides
+    }
   }
 
   const storedMedia = mediaIds.length

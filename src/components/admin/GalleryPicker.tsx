@@ -169,7 +169,7 @@ export default function GalleryPicker({ images, primary, onChange }: GalleryPick
                   </button>
                   <button
                     type="button"
-                    onClick={() => commit(gallery.filter((g) => g !== src))}
+                    onClick={() => commit(gallery.filter((_, imageIndex) => imageIndex !== index))}
                     className="rounded-lg bg-red-500/90 px-2 py-1 text-[10px] font-semibold text-white"
                   >
                     حذف

@@ -6,6 +6,7 @@ import { attachmentColumnsExist } from './attachmentSchema'
 import { isDatabaseConnectionError } from './dbErrors'
 import type { SiteData } from '@/types/siteData'
 import { createDefaultCategories, LEGACY_CATEGORY_SLUG } from '@/data/defaultCategories'
+import { slideImages as DEFAULT_SLIDE_IMAGES } from '@/data/content'
 import type { ProductMapperInput } from './mappers'
 
 const ATTACHMENT_META_SELECT = {
@@ -213,62 +214,6 @@ async function fetchSiteDataLegacy(options?: FetchOptions): Promise<SiteData | n
   }
 }
 
-type LightMediaRow = { id: string; image: string; images: string[] }
-
-/** Short URLs only. Base64 stays in Postgres and is served by /api/.../image. */
-async function fetchProductMedia(publishedOnly: boolean): Promise<LightMediaRow[]> {
-  if (publishedOnly) {
-    return prisma.$queryRaw<LightMediaRow[]>`
-      SELECT p.id,
-        CASE
-          WHEN p.image IS NULL OR btrim(p.image) = '' THEN ''
-          WHEN left(p.image, 4) = 'http' AND char_length(p.image) < 2000 THEN p.image
-          ELSE '/api/products/' || p.id || '/image'
-        END AS image,
-        COALESCE(
-          (
-            SELECT array_agg(
-              CASE
-                WHEN u IS NULL OR btrim(u) = '' THEN ''
-                WHEN left(u, 4) = 'http' AND char_length(u) < 2000 THEN u
-                ELSE '/api/products/' || p.id || '/image?i=' || (ord - 1)::text
-              END
-              ORDER BY ord
-            )
-            FROM unnest(p.images) WITH ORDINALITY AS t(u, ord)
-          ),
-          ARRAY[]::text[]
-        ) AS images
-      FROM "Product" p
-      WHERE p.published = true
-    `
-  }
-
-  return prisma.$queryRaw<LightMediaRow[]>`
-    SELECT p.id,
-      CASE
-        WHEN p.image IS NULL OR btrim(p.image) = '' THEN ''
-        WHEN left(p.image, 4) = 'http' AND char_length(p.image) < 2000 THEN p.image
-        ELSE '/api/products/' || p.id || '/image'
-      END AS image,
-      COALESCE(
-        (
-          SELECT array_agg(
-            CASE
-              WHEN u IS NULL OR btrim(u) = '' THEN ''
-              WHEN left(u, 4) = 'http' AND char_length(u) < 2000 THEN u
-              ELSE '/api/products/' || p.id || '/image?i=' || (ord - 1)::text
-            END
-            ORDER BY ord
-          )
-          FROM unnest(p.images) WITH ORDINALITY AS t(u, ord)
-        ),
-        ARRAY[]::text[]
-      ) AS images
-    FROM "Product" p
-  `
-}
-
 async function fetchProducts(options: FetchOptions): Promise<ProductMapperInput[]> {
   const publicCatalog = options.publicCatalog ?? false
   const bootstrap = options.bootstrap ?? false
@@ -299,11 +244,9 @@ async function fetchProducts(options: FetchOptions): Promise<ProductMapperInput[
 
 async function fetchSiteDataRaw(options?: FetchOptions): Promise<SiteData | null> {
   const bootstrap = options?.bootstrap ?? false
-  const publishedOnly = options?.publicCatalog ?? false
 
   try {
-    const [config, managers, categories, products, productMedia, categoryMedia, presentation] =
-      await Promise.all([
+    const [config, managers, categories, products, aboutRows] = await Promise.all([
       prisma.siteConfig.findUnique({
         where: { id: 1 },
         select: {
@@ -348,38 +291,11 @@ async function fetchSiteDataRaw(options?: FetchOptions): Promise<SiteData | null
         },
       }),
       fetchProducts(options ?? {}),
-      fetchProductMedia(publishedOnly),
-      prisma.$queryRaw<Array<{ id: string; image: string }>>`
-        SELECT id,
-          CASE
-            WHEN image IS NULL OR btrim(image) = '' THEN ''
-            WHEN left(image, 4) = 'http' AND char_length(image) < 2000 THEN image
-            ELSE '/api/categories/' || id || '/image'
-          END AS image
-        FROM "PortfolioCategory"
-      `,
-      prisma.$queryRaw<Array<{ slides: string[]; about: unknown }>>`
-        SELECT
-          COALESCE(
-            (
-              SELECT array_agg(
-                CASE
-                  WHEN u IS NULL OR btrim(u) = '' THEN ''
-                  WHEN left(u, 4) = 'http' AND char_length(u) < 2000 THEN u
-                  ELSE '/api/site/slides/' || (ord - 1)::text || '/image'
-                END
-                ORDER BY ord
-              )
-              FROM unnest("slideImages") WITH ORDINALITY AS t(u, ord)
-            ),
-            ARRAY[]::text[]
-          ) AS slides,
-          CASE
-            WHEN left(COALESCE(about::jsonb->>'image', ''), 5) = 'data:'
-              OR char_length(COALESCE(about::jsonb->>'image', '')) > 2000
-            THEN jsonb_set(about::jsonb, '{image}', '""'::jsonb)
-            ELSE about::jsonb
-          END AS about
+      prisma.$queryRaw<Array<{ about: unknown }>>`
+        SELECT CASE
+          WHEN about IS NULL OR jsonb_typeof(about::jsonb) <> 'object' THEN '{}'::jsonb
+          ELSE about::jsonb - 'image'
+        END AS about
         FROM "SiteConfig"
         WHERE id = 1
       `,
@@ -387,29 +303,25 @@ async function fetchSiteDataRaw(options?: FetchOptions): Promise<SiteData | null
 
     if (!config) return null
 
-    const mediaById = new Map(productMedia.map((row) => [row.id, row]))
-    const categoryImageById = new Map(categoryMedia.map((row) => [row.id, row.image]))
-    const presentationRow = presentation[0]
     const { toSiteData } = await import('./mappers')
     const data = toSiteData(
       {
         ...config,
-        slideImages: (presentationRow?.slides ?? []).filter(Boolean),
-        about: presentationRow?.about ?? {},
+        slideImages: DEFAULT_SLIDE_IMAGES.map((_, index) => `/api/site/slides/${index}/image`),
+        about: aboutRows[0]?.about ?? {},
       },
       products.map((product) => {
-        const media = mediaById.get(product.id)
-        const images = (media?.images ?? []).filter(Boolean)
+        const image = `/api/products/${encodeURIComponent(product.id)}/image`
         return {
           ...product,
-          image: media?.image || images[0] || '',
-          images,
+          image,
+          images: [image],
         }
       }),
       managers,
       categories.map((category) => ({
         ...category,
-        image: categoryImageById.get(category.id) ?? '',
+        image: `/api/categories/${encodeURIComponent(category.id)}/image`,
       }))
     )
 

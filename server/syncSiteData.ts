@@ -469,14 +469,35 @@ export async function syncSiteDataToDb(
 
   await prisma.$transaction(
     async (tx) => {
+      const aboutRecord = (configData.about ?? {}) as { image?: string }
+      const aboutImage = aboutRecord.image?.trim() ?? ''
+      const keepStoredAboutImage =
+        !aboutImage || aboutImage.startsWith('data:') || aboutImage.startsWith('/api/')
+      const { about: _about, ...configWithoutAbout } = configData
+
       await tx.siteConfig.update({
         where: { id: 1 },
         data: {
-          ...configData,
-          floatLinks: configData.floatLinks as Prisma.InputJsonValue,
-          about: configData.about as Prisma.InputJsonValue,
+          ...configWithoutAbout,
+          floatLinks: configWithoutAbout.floatLinks as Prisma.InputJsonValue,
         },
       })
+
+      await tx.$executeRaw`
+        UPDATE "SiteConfig"
+        SET about = jsonb_set(
+          CAST(${JSON.stringify({ ...aboutRecord, image: keepStoredAboutImage ? '' : aboutImage })} AS jsonb),
+          '{image}',
+          CASE
+            WHEN ${aboutImage} <> ''
+              AND left(${aboutImage}, 5) <> 'data:'
+              AND left(${aboutImage}, 5) <> '/api/'
+            THEN to_jsonb(${aboutImage}::text)
+            ELSE COALESCE(about::jsonb->'image', '""'::jsonb)
+          END
+        )
+        WHERE id = 1
+      `
 
       if (productIdsToDelete.length > 0) {
         await tx.product.deleteMany({ where: { id: { in: productIdsToDelete } } })

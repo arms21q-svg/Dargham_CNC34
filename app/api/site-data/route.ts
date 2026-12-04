@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@server/db'
-import { fetchSiteDataFresh, getCachedPublicCatalogData } from '@server/cachedSiteData'
+import { fetchSiteDataFresh } from '@server/cachedSiteData'
 import { lightPublicSiteData } from '@server/lightSiteData'
 import { scheduleProductImageReindex } from '@server/imageIndex'
 import { syncSiteDataToDb } from '@server/syncSiteData'
@@ -33,11 +33,8 @@ function sanitizeAdminSiteData(data: SiteData): SiteData {
   }
 }
 
-async function fetchSiteData(fresh = false, publicOnly = false) {
-  if (!publicOnly || fresh) {
-    return fetchSiteDataFresh({ publicCatalog: publicOnly, omitMediaBlobs: true })
-  }
-  return getCachedPublicCatalogData()
+async function fetchSiteData(_fresh = false, publicOnly = false) {
+  return fetchSiteDataFresh({ publicCatalog: publicOnly, omitMediaBlobs: true })
 }
 
 async function parseBody(req: NextRequest): Promise<SiteData> {

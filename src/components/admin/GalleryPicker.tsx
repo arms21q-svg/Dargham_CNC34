@@ -2,10 +2,10 @@
 
 import { useRef, useState } from 'react'
 import { SafeImg } from '../OptimizedImage'
-import { fileFingerprint, fileToDataUrl } from '../../utils/imageFile'
+import { imageJobLabel, runImageBatch, type ImageJob } from '../../utils/imageBatch'
 import UploadProgressBar from './UploadProgressBar'
 
-const MAX_FILES = 20
+const MAX_FILES = 50
 
 interface GalleryPickerProps {
   images: string[]
@@ -18,6 +18,10 @@ interface GalleryPickerProps {
 export default function GalleryPicker({ images, primary, onChange, canReplace = false }: GalleryPickerProps) {
   const fileRef = useRef<HTMLInputElement>(null)
   const replaceRef = useRef<HTMLInputElement>(null)
+  const cancelRef = useRef(false)
+  const hashesRef = useRef(new Set<string>())
+  const failedFilesRef = useRef(new Map<string, File>())
+  const [jobs, setJobs] = useState<ImageJob[]>([])
   const [error, setError] = useState('')
   const [info, setInfo] = useState('')
   const [loading, setLoading] = useState(false)
@@ -46,8 +50,9 @@ export default function GalleryPicker({ images, primary, onChange, canReplace = 
     commit(next)
   }
 
-  const readFiles = async (files: FileList | null, mode: 'add' | 'replace') => {
-    if (!files?.length) return
+  const readFiles = async (files: FileList | File[] | null, mode: 'add' | 'replace') => {
+    const selected = Array.from(files ?? [])
+    if (!selected.length) return
     if (mode === 'replace') {
       const confirmed = window.confirm(
         'استبدال السلايدر يحذف الصور الحالية ويضع الصور الجديدة مكانها. هل تريد المتابعة؟'
@@ -60,6 +65,7 @@ export default function GalleryPicker({ images, primary, onChange, canReplace = 
     setLoading(true)
     setError('')
     setInfo('')
+    cancelRef.current = false
     const remaining = mode === 'replace' ? MAX_FILES : MAX_FILES - gallery.length
     if (remaining <= 0) {
       setError(`الحد الأقصى ${MAX_FILES} صورة`)
@@ -67,49 +73,51 @@ export default function GalleryPicker({ images, primary, onChange, canReplace = 
       return
     }
 
-    const list = Array.from(files).slice(0, remaining)
+    const list = selected.slice(0, remaining)
+    if (selected.length > list.length) {
+      setInfo(`تم أخذ أول ${list.length} صورة من ${selected.length}. الحد ${MAX_FILES} صورة.`)
+    }
+    setJobs([])
     setProgress({ done: 0, total: list.length })
-
-    const existing = new Set(mode === 'replace' ? [] : gallery)
-    const seen = new Set<string>()
-    let skipped = 0
-    const failed: string[] = []
+    const known = mode === 'replace' ? new Set<string>() : hashesRef.current
+    const finished = new Set<string>()
 
     try {
-      const added: string[] = []
-      for (let i = 0; i < list.length; i++) {
-        const file = list[i]!
-        try {
-          const fp = await fileFingerprint(file)
-          if (seen.has(fp)) {
-            skipped++
-            setProgress({ done: i + 1, total: list.length })
-            continue
+      const result = await runImageBatch(list, {
+        knownHashes: known,
+        concurrency: 3,
+        isCancelled: () => cancelRef.current,
+        encode: { maxSide: 1200, quality: 0.82 },
+        onUpdate: (job) => {
+          setJobs((prev) => {
+            const index = prev.findIndex((item) => item.id === job.id)
+            if (index < 0) return [...prev, job]
+            return prev.map((item) => (item.id === job.id ? job : item))
+          })
+          if (
+            (job.status === 'done' || job.status === 'failed' || job.status === 'duplicate') &&
+            !finished.has(job.id)
+          ) {
+            finished.add(job.id)
+            setProgress({ done: finished.size, total: list.length })
           }
-          seen.add(fp)
-
-          const dataUrl = await fileToDataUrl(file, { maxSide: 900, quality: 0.68 })
-          if (existing.has(dataUrl)) {
-            skipped++
-            setProgress({ done: i + 1, total: list.length })
-            continue
-          }
-          existing.add(dataUrl)
-          added.push(dataUrl)
-        } catch (fileErr) {
-          failed.push(fileErr instanceof Error ? fileErr.message : 'تعذر معالجة الصورة')
-        }
-        setProgress({ done: i + 1, total: list.length })
-      }
-
+        },
+      })
+      hashesRef.current = known
+      result.forEach((job, index) => {
+        if (job.status === 'failed') failedFilesRef.current.set(job.id, list[index]!)
+      })
+      const added = result.flatMap((job) => (job.status === 'done' && job.dataUrl ? [job.dataUrl] : []))
+      const duplicates = result.filter((job) => job.status === 'duplicate')
+      const failed = result.filter((job) => job.status === 'failed')
       if (added.length === 0) {
-        setError(failed[0] || (skipped > 0 ? 'جميع الصور المختارة مكررة أو تعذر معالجتها' : 'تعذر معالجة الصور المختارة'))
+        setError(failed[0]?.message || duplicates[0]?.message || 'لم تُضف أي صورة')
         return
       }
       commit(mode === 'replace' ? added : [...gallery, ...added], mode === 'replace' ? added[0] : undefined)
       const notes = [
-        skipped > 0 ? `تم تخطي ${skipped} صورة مكررة` : '',
-        failed.length > 0 ? `تعذرت ${failed.length} صورة: ${failed[0]}` : '',
+        duplicates.length > 0 ? duplicates[0]!.message : '',
+        failed.length > 0 ? failed[0]!.message : '',
       ].filter(Boolean)
       if (notes.length > 0) setInfo(notes.join(' — '))
     } catch (err) {
@@ -123,7 +131,14 @@ export default function GalleryPicker({ images, primary, onChange, canReplace = 
   }
 
   return (
-    <div className="space-y-3">
+    <div
+      className="space-y-3"
+      onDragOver={(event) => event.preventDefault()}
+      onDrop={(event) => {
+        event.preventDefault()
+        if (!loading) void readFiles(event.dataTransfer.files, 'add')
+      }}
+    >
       <label className="form-label">
         {canReplace ? `صور السلايدر (${gallery.length}/${MAX_FILES})` : `صور العمل (${gallery.length}/${MAX_FILES}) — رفع من الجهاز فقط`}
       </label>
@@ -166,12 +181,51 @@ export default function GalleryPicker({ images, primary, onChange, canReplace = 
               onChange={(e) => void readFiles(e.target.files, 'replace')}
             />
           )}
+          {loading && (
+            <button
+              type="button"
+              onClick={() => {
+                cancelRef.current = true
+              }}
+              className="rounded-xl border border-gray-300 px-4 py-2 text-sm text-gray-700 dark:border-gray-600 dark:text-gray-200"
+            >
+              إلغاء الرفع
+            </button>
+          )}
         </div>
         {progress && <UploadProgressBar done={progress.done} total={progress.total} />}
       </div>
 
       {info && <p className="text-sm text-amber-600 dark:text-amber-400">{info}</p>}
       {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
+      {jobs.length > 0 && (
+        <ul className="max-h-36 space-y-1 overflow-y-auto text-xs text-gray-600 dark:text-gray-300">
+          {jobs.map((job) => (
+            <li key={job.id} className="flex items-center justify-between gap-2">
+              <span className="truncate">{job.name}</span>
+              <span className="shrink-0">
+                {imageJobLabel(job.status)}
+                {job.status === 'failed' || job.status === 'duplicate' ? ` — ${job.message}` : ''}
+              </span>
+              {job.status === 'failed' && (
+                <button
+                  type="button"
+                  className="shrink-0 text-primary-700 dark:text-primary-300"
+                  onClick={() => {
+                    const file = failedFilesRef.current.get(job.id)
+                    if (!file) return
+                    failedFilesRef.current.delete(job.id)
+                    setJobs((prev) => prev.filter((item) => item.id !== job.id))
+                    void readFiles([file], 'add')
+                  }}
+                >
+                  إعادة
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
 
       {gallery.length > 0 && (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">

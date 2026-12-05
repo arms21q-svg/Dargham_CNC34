@@ -1,18 +1,13 @@
 'use client'
 
-import { useMemo, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import type { Product } from '../../types/siteData'
 import { allocateDisplayNumbers, validateProductDisplayNumber } from '../../utils/categories'
 import { SafeImg } from '../OptimizedImage'
-import { fileFingerprint, fileToDataUrl } from '../../utils/imageFile'
+import { imageJobLabel, runImageBatch, type ImageJob } from '../../utils/imageBatch'
 import UploadProgressBar from './UploadProgressBar'
 
 const MAX_BULK = 100
-
-/** JPEG data URLs share the same header. Compare length + ending bytes, not the prefix. */
-function imageContentKey(src: string): string {
-  return `${src.length}:${src.slice(-96)}`
-}
 
 export type BulkWorkDraft = {
   id: string
@@ -43,96 +38,84 @@ export default function BulkWorksImport({
   onCancel,
 }: BulkWorksImportProps) {
   const fileRef = useRef<HTMLInputElement>(null)
+  const cancelRef = useRef(false)
+  const hashesRef = useRef(new Set<string>())
+  const failedFilesRef = useRef(new Map<string, File>())
   const [drafts, setDrafts] = useState<BulkWorkDraft[]>([])
+  const [jobs, setJobs] = useState<ImageJob[]>([])
   const [loading, setLoading] = useState(false)
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   const [error, setError] = useState('')
   const [info, setInfo] = useState('')
 
-  const existingFingerprints = useMemo(() => {
-    const fps = new Set<string>()
-    for (const p of products) {
-      if (p.categoryId !== categoryId) continue
-      for (const src of [p.image, ...(p.images ?? [])]) {
-        if (src?.startsWith('data:')) fps.add(imageContentKey(src))
-      }
-    }
-    return fps
-  }, [products, categoryId])
-
-  const addFiles = async (files: FileList | null) => {
-    if (!files?.length || loading || saving) return
+  const addFiles = async (files: FileList | File[] | null) => {
+    const selected = Array.from(files ?? [])
+    if (!selected.length || loading || saving) return
     setLoading(true)
     setError('')
     setInfo('')
+    cancelRef.current = false
     try {
       const remaining = MAX_BULK - drafts.length
       if (remaining <= 0) {
         setError(`الحد الأقصى ${MAX_BULK} أعمال في الدفعة الواحدة`)
         return
       }
-      const list = Array.from(files).slice(0, remaining)
+      const list = selected.slice(0, remaining)
+      setJobs([])
       setProgress({ done: 0, total: list.length })
-
-      const added: BulkWorkDraft[] = []
-      const seen = new Set(drafts.map((d) => d.fingerprint))
-      let skipped = 0
-      let firstError = ''
-
-      for (let i = 0; i < list.length; i++) {
-        const file = list[i]!
-        try {
-          const fingerprint = await fileFingerprint(file)
-          if (seen.has(fingerprint)) {
-            skipped++
-            setProgress({ done: i + 1, total: list.length })
-            continue
-          }
-
-          const image = await fileToDataUrl(file, { maxSide: 800, quality: 0.62 })
-          if (existingFingerprints.has(imageContentKey(image))) {
-            skipped++
-            setProgress({ done: i + 1, total: list.length })
-            continue
-          }
-
-          seen.add(fingerprint)
-          added.push({
-            id: crypto.randomUUID(),
-            image,
-            titleAr: '',
-            titleEn: '',
-            descAr: '',
-            descEn: '',
-            displayNumber: 1,
-            fingerprint,
+      const finished = new Set<string>()
+      const result = await runImageBatch(list, {
+        knownHashes: hashesRef.current,
+        concurrency: 3,
+        isCancelled: () => cancelRef.current,
+        encode: { maxSide: 1200, quality: 0.82 },
+        onUpdate: (job) => {
+          setJobs((prev) => {
+            const index = prev.findIndex((item) => item.id === job.id)
+            if (index < 0) return [...prev, job]
+            return prev.map((item) => (item.id === job.id ? job : item))
           })
-        } catch (fileErr) {
-          if (!firstError) {
-            firstError = fileErr instanceof Error ? fileErr.message : 'تعذر معالجة الصورة'
+          if (
+            (job.status === 'done' || job.status === 'failed' || job.status === 'duplicate') &&
+            !finished.has(job.id)
+          ) {
+            finished.add(job.id)
+            setProgress({ done: finished.size, total: list.length })
           }
-          console.warn('[bulk] skip file', fileErr)
-        }
-        setProgress({ done: i + 1, total: list.length })
-      }
-
+        },
+      })
+      result.forEach((job, index) => {
+        if (job.status === 'failed') failedFilesRef.current.set(job.id, list[index]!)
+      })
+      const added: BulkWorkDraft[] = result.flatMap((job) =>
+        job.status === 'done' && job.dataUrl
+          ? [{
+              id: job.id,
+              image: job.dataUrl,
+              titleAr: '',
+              titleEn: '',
+              descAr: '',
+              descEn: '',
+              displayNumber: 1,
+              fingerprint: job.fingerprint ?? job.id,
+            }]
+          : []
+      )
+      const duplicates = result.filter((job) => job.status === 'duplicate')
+      const failed = result.filter((job) => job.status === 'failed')
       if (added.length === 0) {
-        setError(
-          firstError ||
-            (skipped > 0 ? 'الصورة مكررة وموجودة مسبقاً في هذا التصنيف' : 'تعذر رفع الصورة')
-        )
+        setError(failed[0]?.message || duplicates[0]?.message || 'لم تُضف أي صورة')
         return
       }
-
       setDrafts((prev) => {
         const merged = [...prev, ...added]
         const nums = allocateDisplayNumbers(products, categoryId, merged.length)
         return merged.map((row, index) => ({ ...row, displayNumber: nums[index]! }))
       })
-
-      if (skipped > 0) {
-        setInfo(`تم تخطي ${skipped} صورة مكررة`)
-      }
+      const notes = [duplicates[0]?.message, failed[0]?.message].filter(Boolean)
+      if (notes.length > 0) setInfo(notes.join(' — '))
+      else setInfo(`تمت إضافة ${added.length} صورة`)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر رفع الصور')
     } finally {
@@ -144,7 +127,9 @@ export default function BulkWorksImport({
 
   const removeDraft = (id: string) => {
     setDrafts((prev) => {
-      const next = prev.filter((d) => d.id !== id)
+      const removed = prev.find((row) => row.id === id)
+      if (removed?.fingerprint) hashesRef.current.delete(removed.fingerprint)
+      const next = prev.filter((row) => row.id !== id)
       const nums = allocateDisplayNumbers(products, categoryId, next.length)
       return next.map((row, index) => ({ ...row, displayNumber: nums[index]! }))
     })
@@ -195,7 +180,14 @@ export default function BulkWorksImport({
   }
 
   return (
-    <div className="mb-6 rounded-xl border border-primary-200 bg-primary-50/40 p-4 dark:border-primary-800 dark:bg-primary-950/20">
+    <div
+      className="mb-6 rounded-xl border border-primary-200 bg-primary-50/40 p-4 dark:border-primary-800 dark:bg-primary-950/20"
+      onDragOver={(event) => event.preventDefault()}
+      onDrop={(event) => {
+        event.preventDefault()
+        if (!loading && !saving) void addFiles(event.dataTransfer.files)
+      }}
+    >
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-medium text-gray-800 dark:text-gray-100">إضافة عدة أعمال دفعة واحدة</h3>
         <span className="text-xs text-gray-500">حتى {MAX_BULK} صورة — ترقيم تلقائي</span>
@@ -217,13 +209,53 @@ export default function BulkWorksImport({
         <input
           ref={fileRef}
           type="file"
-          accept="image/*"
+          accept="image/jpeg,image/png,image/webp,image/gif"
           multiple
           className="hidden"
           onChange={(e) => void addFiles(e.target.files)}
         />
+        {loading && (
+          <button
+            type="button"
+            onClick={() => {
+              cancelRef.current = true
+            }}
+            className="text-sm text-gray-600 dark:text-gray-300"
+          >
+            إلغاء الرفع
+          </button>
+        )}
         {progress && <UploadProgressBar done={progress.done} total={progress.total} />}
       </div>
+
+      {jobs.length > 0 && (
+        <ul className="mb-3 max-h-36 space-y-1 overflow-y-auto text-xs text-gray-600 dark:text-gray-300">
+          {jobs.map((job) => (
+            <li key={job.id} className="flex items-center justify-between gap-2">
+              <span className="truncate">{job.name}</span>
+              <span className="shrink-0">
+                {imageJobLabel(job.status)}
+                {job.status === 'failed' || job.status === 'duplicate' ? ` — ${job.message}` : ''}
+              </span>
+              {job.status === 'failed' && (
+                <button
+                  type="button"
+                  className="shrink-0 text-primary-700 dark:text-primary-300"
+                  onClick={() => {
+                    const file = failedFilesRef.current.get(job.id)
+                    if (!file) return
+                    failedFilesRef.current.delete(job.id)
+                    setJobs((prev) => prev.filter((item) => item.id !== job.id))
+                    void addFiles([file])
+                  }}
+                >
+                  إعادة
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
 
       {info && (
         <p className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">

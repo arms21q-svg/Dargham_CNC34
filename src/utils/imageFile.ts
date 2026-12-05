@@ -173,10 +173,9 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
   })
 }
 
-/** Fast fingerprint for duplicate detection during bulk upload. */
-export async function fileFingerprint(file: File): Promise<string> {
-  const sample = file.slice(0, Math.min(file.size, 512 * 1024))
-  const buf = await sample.arrayBuffer()
+/** SHA-256 of the whole file. A shared prefix must not mark different photos as duplicates. */
+export async function fileFingerprint(file: Blob): Promise<string> {
+  const buf = await file.arrayBuffer()
   const hash = await crypto.subtle.digest('SHA-256', buf)
-  return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('')
+  return [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
 }

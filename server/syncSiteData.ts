@@ -49,13 +49,6 @@ async function createManyInBatches<T extends Record<string, unknown>>(
   }
 }
 
-/** Never overwrite stored base64/URL with public proxy paths from a stripped client payload. */
-function preserveStoredMedia(incoming: string, stored: string): string {
-  if (incoming && !isProxyMediaUrl(incoming)) return incoming
-  if (stored && !isProxyMediaUrl(stored)) return stored
-  return incoming || stored
-}
-
 function slideProxyIndex(url: string): number | null {
   const match = url.match(/\/api\/site\/slides\/(\d+)\/image(?:\?.*)?$/)
   if (!match) return null
@@ -76,27 +69,6 @@ function resolveIncomingSlides(incoming: string[], stored: string[]): string[] {
 
 function sameSlideList(left: string[], right: string[]): boolean {
   return left.length === right.length && left.every((url, index) => url === right[index])
-}
-
-function preserveStoredGallery(incoming: string[], stored: string[]): string[] {
-  if (incoming.length === 0) return stored
-  const merged = incoming.map((url, i) => preserveStoredMedia(url, stored[i] ?? ''))
-  const hasRealIncoming = merged.some((u) => u && !isProxyMediaUrl(u))
-  if (!hasRealIncoming && stored.some((u) => u && !isProxyMediaUrl(u))) {
-    return stored
-  }
-  return merged.filter(Boolean)
-}
-
-function applyStoredProductMedia(
-  row: ProductRow,
-  prev: { image: string; images: string[] }
-): ProductRow {
-  return {
-    ...row,
-    image: preserveStoredMedia(row.image, prev.image),
-    images: preserveStoredGallery(row.images, prev.images),
-  }
 }
 
 function sameStringArray(a: string[] | undefined, b: string[] | undefined): boolean {
@@ -206,18 +178,69 @@ function withoutCategoryImage(row: CategoryRow): CategoryRow {
   return next
 }
 
-function withoutProxyMedia(row: ProductRow, mergedStored: boolean): ProductRow {
+function isRealMediaUrl(url: string | undefined): boolean {
+  return Boolean(url && !isProxyMediaUrl(url))
+}
+
+/** Prisma must not write proxy slots. Mixed galleries are patched in SQL instead. */
+function prismaProductWrite(row: ProductRow): ProductRow {
   const next = { ...row }
-  if (!mergedStored || !next.image || isProxyMediaUrl(next.image)) {
-    delete (next as { image?: string }).image
-  }
-  if (!mergedStored || !(next.images ?? []).some((url) => url && !isProxyMediaUrl(url))) {
-    delete (next as { images?: string[] }).images
-  }
+  const images = next.images ?? []
+  const realGallery = images.some((url) => isRealMediaUrl(url))
+  const proxyGallery = images.some((url) => !isRealMediaUrl(url))
+  if (!isRealMediaUrl(next.image)) delete (next as { image?: string }).image
+  if (!realGallery || proxyGallery) delete (next as { images?: string[] }).images
   if (!next.attachmentData?.startsWith('data:')) {
     delete (next as { attachmentData?: string }).attachmentData
   }
   return next
+}
+
+function rowForCreate(row: ProductRow): ProductRow {
+  const images = (row.images ?? []).filter((url) => isRealMediaUrl(url))
+  return {
+    ...row,
+    image: isRealMediaUrl(row.image) ? row.image : (images[0] ?? ''),
+    images,
+    attachmentData: row.attachmentData?.startsWith('data:') ? row.attachmentData : '',
+  }
+}
+
+function galleryNeedsSqlMerge(row: ProductRow): boolean {
+  const images = row.images ?? []
+  return images.some((url) => isRealMediaUrl(url)) && images.some((url) => !isRealMediaUrl(url))
+}
+
+/** Keep already-stored bytes in Postgres. Only the new data URL is sent from Node. */
+async function mergeGalleryWithoutReload(
+  tx: Prisma.TransactionClient,
+  row: ProductRow
+): Promise<void> {
+  const incomingImage = row.image ?? ''
+  const incomingImages = row.images ?? []
+  await tx.$executeRaw`
+    UPDATE "Product" AS p
+    SET
+      image = CASE
+        WHEN ${incomingImage} <> '' AND left(${incomingImage}, 5) <> '/api/' THEN ${incomingImage}
+        ELSE p.image
+      END,
+      images = (
+        SELECT COALESCE(array_agg(mapped.val ORDER BY mapped.ord), ARRAY[]::text[])
+        FROM (
+          SELECT
+            t.ord,
+            CASE
+              WHEN t.inc IS NULL OR btrim(t.inc) = '' THEN NULL
+              WHEN left(btrim(t.inc), 5) = '/api/' THEN p.images[t.ord::int]
+              ELSE t.inc
+            END AS val
+          FROM unnest(ARRAY[${Prisma.join(incomingImages)}]::text[]) WITH ORDINALITY AS t(inc, ord)
+        ) AS mapped
+        WHERE mapped.val IS NOT NULL AND btrim(mapped.val) <> ''
+      )
+    WHERE p.id = ${row.id}
+  `
 }
 
 function stripAttachmentFields<T extends Record<string, unknown>>(row: T): T {
@@ -278,13 +301,9 @@ export async function syncSiteDataToDb(
   const attachmentsEnabled = await attachmentColumnsExist()
 
   const incomingSlides = Array.isArray(body.home?.slideImages) ? body.home.slideImages : null
-  const productsNeedingMedia = products.filter(
-    (product) =>
-      (product.image && !isProxyMediaUrl(product.image)) ||
-      (product.images ?? []).some((url) => url && !isProxyMediaUrl(url)) ||
-      Boolean(product.attachmentData?.startsWith('data:'))
-  )
-  const mediaIds = productsNeedingMedia.map((product) => product.id)
+  const slidesAreOrderedProxies =
+    Array.isArray(incomingSlides) &&
+    incomingSlides.every((url, index) => slideProxyIndex(url) === index)
 
   const existingProductSelect = {
     id: true,
@@ -312,12 +331,21 @@ export async function syncSiteDataToDb(
       : {}),
   } as const
 
-  const [existingConfig, existingProducts, existingManagers, existingCategories] =
+  const [existingConfig, slideCountRows, existingProducts, existingManagers, existingCategories] =
     await Promise.all([
-    prisma.siteConfig.findUnique({
-      where: { id: 1 },
-      select: { slideImages: true },
-    }),
+    slidesAreOrderedProxies || !incomingSlides
+      ? Promise.resolve(null)
+      : prisma.siteConfig.findUnique({
+          where: { id: 1 },
+          select: { slideImages: true },
+        }),
+    slidesAreOrderedProxies
+      ? prisma.$queryRaw<Array<{ count: number }>>`
+          SELECT COALESCE(array_length("slideImages", 1), 0)::int AS count
+          FROM "SiteConfig"
+          WHERE id = 1
+        `
+      : Promise.resolve([] as Array<{ count: number }>),
     prisma.product.findMany({
       select: existingProductSelect,
     }),
@@ -376,37 +404,30 @@ export async function syncSiteDataToDb(
   }
 
   const configData = configFromSiteData(body, passwordHash)
-  const storedSlides = Array.isArray(existingConfig?.slideImages) ? existingConfig.slideImages : []
-  if (!incomingSlides) {
+  let storedSlides = Array.isArray(existingConfig?.slideImages) ? existingConfig.slideImages : []
+  let slidesToApply = incomingSlides
+  if (slidesAreOrderedProxies && incomingSlides) {
+    const storedCount = Number(slideCountRows[0]?.count ?? 0)
+    if (storedCount === incomingSlides.length) {
+      slidesToApply = null
+    } else {
+      const loaded = await prisma.siteConfig.findUnique({
+        where: { id: 1 },
+        select: { slideImages: true },
+      })
+      storedSlides = Array.isArray(loaded?.slideImages) ? loaded.slideImages : []
+    }
+  }
+  if (!slidesToApply) {
     delete (configData as { slideImages?: string[] }).slideImages
   } else {
-    const resolvedSlides = resolveIncomingSlides(incomingSlides, storedSlides)
+    const resolvedSlides = resolveIncomingSlides(slidesToApply, storedSlides)
     if (sameSlideList(resolvedSlides, storedSlides)) {
       delete (configData as { slideImages?: string[] }).slideImages
     } else {
       configData.slideImages = resolvedSlides
     }
   }
-
-  const storedMedia = mediaIds.length
-    ? await prisma.product.findMany({
-        where: { id: { in: mediaIds } },
-        select: {
-          id: true,
-          image: true,
-          images: true,
-          ...(attachmentsEnabled
-            ? {
-                attachmentData: true,
-                attachmentName: true,
-                attachmentMime: true,
-                attachmentSize: true,
-              }
-            : {}),
-        },
-      })
-    : []
-  const storedMediaById = new Map(storedMedia.map((row) => [row.id, row]))
 
   const prevProductById = new Map(existingProducts.map((p) => [p.id, p]))
   const prevManagerById = new Map(existingManagers.map((m) => [m.id, m]))
@@ -447,33 +468,15 @@ export async function syncSiteDataToDb(
 
   for (const p of products) {
     const prev = prevProductById.get(p.id)
-    const stored = storedMediaById.get(p.id)
-    let row = stored ? applyStoredProductMedia(p, stored) : p
-    if (
-      stored &&
-      attachmentsEnabled &&
-      p.attachmentData?.includes('/attachment') &&
-      'attachmentData' in stored &&
-      stored.attachmentData
-    ) {
-      row = {
-        ...row,
-        attachmentData: stored.attachmentData,
-        attachmentName: stored.attachmentName || row.attachmentName,
-        attachmentMime: stored.attachmentMime || row.attachmentMime,
-        attachmentSize: stored.attachmentSize || row.attachmentSize,
-      }
-    }
     if (!prev) {
-      productsToCreate.push(row)
-      if (row.image && !isProxyMediaUrl(row.image)) needsReindex.push(row.id)
+      const created = rowForCreate(p)
+      productsToCreate.push(created)
+      if (isRealMediaUrl(created.image)) needsReindex.push(created.id)
       continue
     }
-    if (productContentEqual(prev, row) && !stored) continue
-    productsToUpdate.push(withoutProxyMedia(row, Boolean(stored)))
-    if (stored && row.image && !isProxyMediaUrl(row.image) && stored.image !== row.image) {
-      needsReindex.push(row.id)
-    }
+    if (productContentEqual(prev, p)) continue
+    productsToUpdate.push(p)
+    if (isRealMediaUrl(p.image)) needsReindex.push(p.id)
   }
 
   const managersToCreate: ManagerRow[] = []
@@ -564,19 +567,21 @@ export async function syncSiteDataToDb(
       }
 
       if (productsToUpdate.length > 0) {
-        await runInBatches(productsToUpdate, WRITE_BATCH_SIZE, (p) => {
-          const imageChanged = Boolean(p.image && !isProxyMediaUrl(p.image))
-          return tx.product.update({
+        await runInBatches(productsToUpdate, WRITE_BATCH_SIZE, async (p) => {
+          const imageChanged = isRealMediaUrl(p.image)
+          const writable = prismaProductWrite(p)
+          await tx.product.update({
             where: { id: p.id },
             data: imageChanged
               ? {
-                  ...p,
+                  ...writable,
                   imageHash: null,
                   imageVector: Prisma.DbNull,
                   indexedAt: null,
                 }
-              : p,
+              : writable,
           })
+          if (galleryNeedsSqlMerge(p)) await mergeGalleryWithoutReload(tx, p)
         })
       }
 

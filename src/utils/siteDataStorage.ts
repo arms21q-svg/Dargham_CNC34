@@ -567,7 +567,8 @@ async function saveToStaticHosting(payload: SiteData): Promise<{
 }
 
 const IMAGE_REQUEST_BUDGET = 140_000
-const REQUEST_BUDGET = 900_000
+/** One new image per request. A short gallery must not travel as a single body. */
+const REQUEST_BUDGET = 160_000
 
 function hasEmbedded(value?: string) {
   return Boolean(value?.startsWith('data:'))
@@ -726,6 +727,20 @@ function productImageWaves(product: Product): Product[] {
   return waves
 }
 
+/** Image uploads must not resend the catalog or the homepage slides. */
+function mediaUploadBody(source: SiteData, overlay: Partial<SiteData>): SiteData {
+  const home = { ...(overlay.home ?? source.home) }
+  if (!overlay.home) delete (home as { slideImages?: string[] }).slideImages
+  return {
+    ...source,
+    products: [],
+    categories: [],
+    managers: [],
+    ...overlay,
+    home,
+  }
+}
+
 function slideWaves(slides: string[]): string[][] {
   const waves: string[][] = []
   let sent = 0
@@ -754,6 +769,13 @@ async function putSiteData(
   token: string,
   mode: 'full' | 'upsert'
 ): Promise<{ ok: boolean; message: string; data?: SiteData }> {
+  const body = JSON.stringify(payload)
+  if (body.length > 1_200_000) {
+    return {
+      ok: false,
+      message: 'هذه الدفعة ما زالت كبيرة. أعد النشر بعد تحديث الصفحة',
+    }
+  }
   const res = await fetchWithTimeout(apiUrl('/api/site-data'), {
     method: 'PUT',
     cache: 'no-store',
@@ -762,7 +784,7 @@ async function putSiteData(
       Authorization: `Bearer ${token}`,
       ...(mode === 'upsert' ? { 'x-publish-mode': 'upsert' } : {}),
     },
-    body: JSON.stringify(payload),
+    body,
   })
 
   if (!res) {
@@ -777,7 +799,7 @@ async function putSiteData(
     return {
       ok: false,
       message:
-        res.status === 413 || res.status === 500
+        res.status === 413
           ? 'السيرفر رفض هذه الدفعة لأن حجمها كبير. أعد المحاولة'
           : `فشل النشر (رمز ${res.status}) — أعد المحاولة`,
     }
@@ -906,7 +928,7 @@ export async function publishSiteData(
       const send = async (body: SiteData, mode: 'full' | 'upsert') => putSiteData(body, token, mode)
 
       for (let index = 0; index < waves.length; index++) {
-        const partial = await send({ ...base, products: [waves[index]!] }, 'upsert')
+        const partial = await send(mediaUploadBody(base, { products: [waves[index]!] }), 'upsert')
         if (!partial.ok) {
           return { ok: false, message: `تعذر رفع الصور (${index + 1}/${waves.length}): ${partial.message}` }
         }
@@ -914,14 +936,14 @@ export async function publishSiteData(
 
       if (categoryUploads.length > 0) {
         for (const category of categoryUploads) {
-          const saved = await send({ ...base, categories: [category] }, 'upsert')
+          const saved = await send(mediaUploadBody(base, { categories: [category] }), 'upsert')
           if (!saved.ok) return saved
         }
       }
 
       for (const wave of slides) {
         const slideSave = await send(
-          { ...base, home: { ...base.home, slideImages: wave } },
+          mediaUploadBody(base, { home: { ...base.home, slideImages: wave } }),
           'upsert'
         )
         if (!slideSave.ok) return slideSave

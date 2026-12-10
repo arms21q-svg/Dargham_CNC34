@@ -58,7 +58,10 @@ function assertSiteData(body: SiteData) {
   for (const [i, p] of body.products.entries()) {
     if (!p?.id) throw new Error(`منتج #${i + 1} بدون معرّف`)
     if (!p.title?.ar && !p.title?.en) throw new Error(`منتج #${i + 1} بدون عنوان`)
-    if (typeof p.image === 'string' && p.image.startsWith('data:') && p.image.length > 900_000) {
+    const tooBig = [p.image, ...(Array.isArray(p.images) ? p.images : [])].find(
+      (url) => typeof url === 'string' && url.startsWith('data:') && url.length > 900_000
+    )
+    if (tooBig) {
       throw new Error(`صورة المنتج "${p.title?.ar || p.id}" كبيرة جداً بعد الضغط`)
     }
     const att = p.attachment

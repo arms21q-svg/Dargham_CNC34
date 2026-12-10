@@ -50,7 +50,7 @@ export default function AdminSidebar() {
         ))}
       </nav>
 
-      <div className="mt-auto hidden border-t border-gray-200 p-3 dark:border-gray-800 md:block">
+      <div className="mt-auto border-t border-gray-200 p-3 dark:border-gray-800">
         <a
           href="/"
           target="_blank"

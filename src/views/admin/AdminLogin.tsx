@@ -5,13 +5,7 @@ import { useSearchParams } from 'next/navigation'
 import { useSiteData } from '../../context/SiteDataContext'
 import { getAuthToken } from '../../utils/siteDataStorage'
 
-export default function AdminLogin({
-  superEmail,
-  employeeUsernames = [],
-}: {
-  superEmail: string
-  employeeUsernames?: string[]
-}) {
+export default function AdminLogin() {
   const { authReady, login } = useSiteData()
   const searchParams = useSearchParams()
   const [email, setEmail] = useState('')
@@ -84,21 +78,6 @@ export default function AdminLogin({
           </p>
         </div>
 
-        <div className="mb-4 rounded-xl bg-primary-50 px-4 py-3 text-sm text-primary-900 dark:bg-primary-950/40 dark:text-primary-100">
-          <p>
-            <span className="font-semibold">بريد المدير الرئيسي:</span> {superEmail}
-          </p>
-          {employeeUsernames.length > 0 && (
-            <p className="mt-1">
-              <span className="font-semibold">حسابات الموظفين (اسم مستخدم):</span>{' '}
-              {employeeUsernames.join(' · ')}
-            </p>
-          )}
-          <p className="mt-2 text-xs opacity-80">
-            إذا غيّرت كلمة المرور مؤخراً، استخدم الكلمة الجديدة وليس القديمة.
-          </p>
-        </div>
-
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="form-label">البريد أو اسم المستخدم</label>
@@ -108,7 +87,6 @@ export default function AdminLogin({
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               className="input-field"
-              placeholder={superEmail}
               autoComplete="username"
               required
               autoFocus

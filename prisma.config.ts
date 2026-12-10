@@ -4,10 +4,10 @@ import { resolve } from 'path'
 import { defineConfig } from 'prisma/config'
 
 const cwd = process.cwd()
-for (const file of ['.env', 'prisma/.env']) {
+for (const file of ['.env', '.env.local', 'prisma/.env']) {
   const path = resolve(cwd, file)
   if (existsSync(path)) {
-    config({ path, override: false })
+    config({ path, override: file === '.env.local' })
   }
 }
 

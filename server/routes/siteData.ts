@@ -62,7 +62,10 @@ router.put('/', requireAuth, async (req: AuthRequest, res) => {
     if (!Array.isArray(body.products)) body.products = []
     if (!Array.isArray(body.managers)) body.managers = []
 
-    const existing = await prisma.siteConfig.findUnique({ where: { id: 1 } })
+    const existing = await prisma.siteConfig.findUnique({
+      where: { id: 1 },
+      select: { adminEmail: true, adminPasswordHash: true },
+    })
 
     if (!existing) {
       res.status(404).json({ ok: false, error: 'قاعدة البيانات غير مهيأة' })

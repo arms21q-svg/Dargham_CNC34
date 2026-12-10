@@ -110,7 +110,10 @@ export async function POST(req: NextRequest) {
       return res
     }
 
-    const config = await prisma.siteConfig.findUnique({ where: { id: 1 } })
+    const config = await prisma.siteConfig.findUnique({
+      where: { id: 1 },
+      select: { adminEmail: true, adminPasswordHash: true },
+    })
 
     // 1) AdminUser table (employees + synced super admin)
     const adminUser = await prisma.adminUser.findFirst({

@@ -19,7 +19,10 @@ router.get('/', requireAuth, requireSuperAdmin, async (_req, res) => {
     await ensureAdminUsernames()
     const [users, config, auditLogs] = await Promise.all([
       prisma.adminUser.findMany({ orderBy: { createdAt: 'asc' } }),
-      prisma.siteConfig.findUnique({ where: { id: 1 } }),
+      prisma.siteConfig.findUnique({
+        where: { id: 1 },
+        select: { adminEmail: true },
+      }),
       prisma.adminAuditLog.findMany({ orderBy: { createdAt: 'desc' }, take: 40 }),
     ])
 
@@ -83,7 +86,10 @@ router.post('/', requireAuth, requireSuperAdmin, async (req: AuthRequest, res) =
       return
     }
 
-    const config = await prisma.siteConfig.findUnique({ where: { id: 1 } })
+    const config = await prisma.siteConfig.findUnique({
+      where: { id: 1 },
+      select: { adminEmail: true },
+    })
     if (config && normalizedEmail === config.adminEmail.toLowerCase()) {
       res.status(409).json({ ok: false, error: 'هذا البريد مخصص للمدير الرئيسي' })
       return

@@ -52,7 +52,10 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    const existing = await prisma.siteConfig.findUnique({ where: { id: 1 } })
+    const existing = await prisma.siteConfig.findUnique({
+      where: { id: 1 },
+      select: { id: true },
+    })
     if (!existing) {
       return NextResponse.json({ ok: false, error: 'قاعدة البيانات غير مهيأة' }, { status: 404 })
     }

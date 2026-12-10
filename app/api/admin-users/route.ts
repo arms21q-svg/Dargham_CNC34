@@ -37,7 +37,10 @@ export async function GET(req: NextRequest) {
 
     const [users, config, auditLogs] = await Promise.all([
       prisma.adminUser.findMany({ orderBy: { createdAt: 'asc' } }),
-      prisma.siteConfig.findUnique({ where: { id: 1 } }),
+      prisma.siteConfig.findUnique({
+        where: { id: 1 },
+        select: { adminEmail: true },
+      }),
       prisma.adminAuditLog.findMany({
         orderBy: { createdAt: 'desc' },
         take: 40,
@@ -235,7 +238,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: false, error: 'هذا البريد مستخدم مسبقاً' }, { status: 409 })
     }
 
-    const config = await prisma.siteConfig.findUnique({ where: { id: 1 } })
+    const config = await prisma.siteConfig.findUnique({
+      where: { id: 1 },
+      select: { adminEmail: true },
+    })
     if (config && normalizedEmail === config.adminEmail.toLowerCase()) {
       return NextResponse.json(
         { ok: false, error: 'هذا البريد مخصص للمدير الرئيسي' },

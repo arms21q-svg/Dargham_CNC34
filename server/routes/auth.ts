@@ -72,7 +72,10 @@ router.post('/login', async (req, res) => {
       return
     }
 
-    const config = await prisma.siteConfig.findUnique({ where: { id: 1 } })
+    const config = await prisma.siteConfig.findUnique({
+      where: { id: 1 },
+      select: { adminEmail: true, adminPasswordHash: true },
+    })
     if (!config) {
       res.status(503).json({ ok: false, error: 'قاعدة البيانات غير مهيأة. شغّل: npm run db:seed' })
       return

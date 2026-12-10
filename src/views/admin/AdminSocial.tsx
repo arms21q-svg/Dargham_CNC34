@@ -60,9 +60,16 @@ function buildFloatLinks(values: Record<string, string>): FloatLink[] {
     return {
       id: field.id,
       label: { ar: field.label, en: field.label },
-      url: field.icon === 'whatsapp' ? '' : field.icon === 'email' ? (url ? `mailto:${url.replace(/^mailto:/i, '')}` : '') : url,
+      url:
+        field.icon === 'whatsapp'
+          ? ''
+          : field.icon === 'email'
+            ? url
+              ? `mailto:${url.replace(/^mailto:/i, '')}`
+              : ''
+            : url,
       icon: field.icon,
-      enabled: Boolean(url) || field.icon === 'whatsapp',
+      enabled: Boolean(url),
     }
   })
 }

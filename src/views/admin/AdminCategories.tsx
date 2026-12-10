@@ -107,7 +107,7 @@ export default function AdminCategories() {
 
   const startAddCategory = () => {
     setEditingCategory(null)
-    setCategoryForm(emptyCategory(takenSlugs))
+    setCategoryForm({ ...emptyCategory(takenSlugs), sortOrder: categories.length })
     setSelectedId(null)
   }
 
@@ -129,7 +129,9 @@ export default function AdminCategories() {
         slug,
         new Set([...takenSlugs].filter((s) => s !== editingCategory?.slug))
       ),
-      sortOrder: editingCategory?.sortOrder ?? categories.length,
+      sortOrder: Number.isFinite(Number(categoryForm.sortOrder))
+        ? Math.max(0, Number(categoryForm.sortOrder))
+        : (editingCategory?.sortOrder ?? categories.length),
     }
     const nextSiteData: SiteData = {
       ...siteData,
@@ -139,6 +141,8 @@ export default function AdminCategories() {
           )
         : [...(siteData.categories ?? []), payload],
     }
+    const wasNew = !editingCategory
+    const previousCategory = editingCategory
     if (editingCategory) updateCategory(payload)
     else addCategory(payload)
     setCategoryForm(null)
@@ -149,6 +153,14 @@ export default function AdminCategories() {
     setAutoPublishMessage('')
     const result = await publish(nextSiteData)
     setSavingWork(false)
+    const savedOnServer = result.message.startsWith('تم حفظ')
+    if (!result.ok && !savedOnServer) {
+      if (wasNew) updateCategories(siteData.categories ?? [])
+      else if (previousCategory) updateCategory(previousCategory)
+      setCategoryForm(categoryForm)
+      setEditingCategory(previousCategory)
+      setSelectedId(previousCategory?.id ?? null)
+    }
     setAutoPublishOk(result.ok)
     setAutoPublishMessage(
       result.ok ? '✓ تم حفظ التصنيف ونشره على الموقع' : `✗ ${result.message}`
@@ -265,6 +277,7 @@ export default function AdminCategories() {
         : [...siteData.products, payload],
     }
 
+    const previousWork = editingWork
     if (editingWork) updateProduct(payload)
     else addProduct(payload)
     setWorkForm(null)
@@ -276,6 +289,13 @@ export default function AdminCategories() {
       setAutoPublishMessage('')
       const result = await publish(nextSiteData)
       setSavingWork(false)
+      const savedOnServer = result.message.startsWith('تم حفظ')
+      if (!result.ok && !savedOnServer) {
+        if (previousWork) updateProduct(previousWork)
+        else updateProducts(siteData.products)
+        setWorkForm(workForm)
+        setEditingWork(previousWork)
+      }
       setAutoPublishOk(result.ok)
       setAutoPublishMessage(result.ok ? '✓ تم حفظ العمل ونشره على الموقع' : `✗ ${result.message}`)
       setTimeout(() => setAutoPublishMessage(''), 6000)

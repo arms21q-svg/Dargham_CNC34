@@ -4,6 +4,7 @@ import { useState, type FormEvent } from 'react'
 import { useSiteData } from '../../context/SiteDataContext'
 import { apiUrl } from '../../utils/apiBase'
 import { getAuthToken } from '../../utils/siteDataStorage'
+import AdminStaff from './AdminStaff'
 
 function emailFromSession(): string {
   try {
@@ -167,6 +168,8 @@ export default function AdminAccount() {
           {saving ? 'جاري الحفظ...' : 'حفظ بيانات الدخول'}
         </button>
       </form>
+
+      {isSuperAdmin && <AdminStaff />}
 
       <button
         type="button"

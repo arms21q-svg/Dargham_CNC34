@@ -91,6 +91,9 @@ function errorMessage(error: unknown): string {
 
   const { code, message } = error as Error & { code?: string }
 
+  if (code === 'P2003' || message.includes('Foreign key constraint')) {
+    return 'تعذر حفظ العمل لأن تصنيفه غير موجود في قاعدة البيانات'
+  }
   if (code === 'P1001' || message.includes("Can't reach database server")) {
     return 'تعذر الاتصال بقاعدة البيانات — تحقق من DATABASE_URL أو حالة Supabase'
   }

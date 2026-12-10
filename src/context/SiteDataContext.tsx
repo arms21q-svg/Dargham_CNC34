@@ -435,6 +435,7 @@ export function SiteDataProvider({
   }, [])
 
   const updateCategory = useCallback((category: PortfolioCategory) => {
+    dirtyMediaRef.current.add(`category:${category.id}`)
     setSiteData((prev) => {
       const current = prev.categories.find((item) => item.id === category.id)
       if ((current?.image ?? '') !== (category.image ?? '')) {

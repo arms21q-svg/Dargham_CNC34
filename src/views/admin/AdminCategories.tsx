@@ -116,9 +116,12 @@ export default function AdminCategories() {
     setCategoryForm({ ...category })
   }
 
-  const saveCategoryForm = () => {
-    if (!categoryForm) return
-    if (!categoryForm.title.ar.trim() && !categoryForm.title.en.trim()) return
+  const saveCategoryForm = async () => {
+    if (!categoryForm || savingWork || deletingCategoryId) return
+    if (!categoryForm.title.ar.trim() && !categoryForm.title.en.trim()) {
+      setDeleteError('أدخل اسم التصنيف')
+      return
+    }
     const slug = categoryForm.slug.trim() || slugify(categoryForm.title.en || categoryForm.title.ar)
     const payload: PortfolioCategory = {
       ...categoryForm,
@@ -128,11 +131,29 @@ export default function AdminCategories() {
       ),
       sortOrder: editingCategory?.sortOrder ?? categories.length,
     }
+    const nextSiteData: SiteData = {
+      ...siteData,
+      categories: editingCategory
+        ? (siteData.categories ?? []).map((category) =>
+            category.id === payload.id ? payload : category
+          )
+        : [...(siteData.categories ?? []), payload],
+    }
     if (editingCategory) updateCategory(payload)
     else addCategory(payload)
     setCategoryForm(null)
     setEditingCategory(null)
     setSelectedId(payload.id)
+    setDeleteError('')
+    setSavingWork(true)
+    setAutoPublishMessage('')
+    const result = await publish(nextSiteData)
+    setSavingWork(false)
+    setAutoPublishOk(result.ok)
+    setAutoPublishMessage(
+      result.ok ? '✓ تم حفظ التصنيف ونشره على الموقع' : `✗ ${result.message}`
+    )
+    setTimeout(() => setAutoPublishMessage(''), 6000)
   }
 
   const moveCategory = (index: number, dir: -1 | 1) => {
@@ -488,8 +509,13 @@ export default function AdminCategories() {
             </div>
           </div>
           <div className="mt-4 flex gap-2">
-            <button type="button" onClick={saveCategoryForm} className="btn-primary">
-              حفظ التصنيف
+            <button
+              type="button"
+              onClick={() => void saveCategoryForm()}
+              disabled={savingWork}
+              className="btn-primary disabled:opacity-60"
+            >
+              {savingWork ? 'جاري النشر...' : 'حفظ ونشر'}
             </button>
             <button
               type="button"

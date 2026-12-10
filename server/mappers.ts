@@ -283,7 +283,7 @@ export function categoryFromSiteData(c: PortfolioCategory, index: number) {
     descriptionEn: c.description?.en ?? '',
     image: c.image ?? '',
     enabled: c.enabled !== false,
-    sortOrder: index,
+    sortOrder: typeof c.sortOrder === 'number' ? c.sortOrder : index,
   }
 }
 

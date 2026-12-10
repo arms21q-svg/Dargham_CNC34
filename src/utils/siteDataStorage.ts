@@ -728,6 +728,14 @@ function productImageWaves(product: Product): Product[] {
 }
 
 /** Image uploads must not resend the catalog or the homepage slides. */
+function categoriesForProduct(data: SiteData, product: Product) {
+  return (data.categories ?? []).filter(
+    (category) =>
+      category.id === product.categoryId ||
+      (Boolean(product.category) && category.slug === product.category)
+  )
+}
+
 function mediaUploadBody(source: SiteData, overlay: Partial<SiteData>): SiteData {
   const home = { ...(overlay.home ?? source.home) }
   if (!overlay.home) delete (home as { slideImages?: string[] }).slideImages
@@ -987,7 +995,13 @@ export async function publishSiteData(
       const send = async (body: SiteData, mode: 'full' | 'upsert') => putSiteData(body, token, mode)
 
       for (let index = 0; index < waves.length; index++) {
-        const partial = await send(mediaUploadBody(base, { products: [waves[index]!] }), 'upsert')
+        const partial = await send(
+          mediaUploadBody(base, {
+            products: [waves[index]!],
+            categories: categoriesForProduct(base, waves[index]!),
+          }),
+          'upsert'
+        )
         if (!partial.ok) {
           return { ok: false, message: `تعذر رفع الصور (${index + 1}/${waves.length}): ${partial.message}` }
         }

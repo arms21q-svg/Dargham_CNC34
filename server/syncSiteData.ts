@@ -398,11 +398,16 @@ export async function syncSiteDataToDb(
     return [c]
   })
 
+  const knownCategoryIds = new Set([
+    ...existingCategories.map((c) => c.id),
+    ...normalizedCategories.map((c) => c.id),
+  ])
+
   products = products.map((p) => {
     let categoryId = p.categoryId ?? null
     if (categoryId && categoryIdRemap.has(categoryId)) {
       categoryId = categoryIdRemap.get(categoryId)!
-    } else if (!categoryId) {
+    } else if (!categoryId || !knownCategoryIds.has(categoryId)) {
       categoryId = slugToDbCategoryId.get(p.category) ?? null
     }
     return categoryId === (p.categoryId ?? null) ? p : { ...p, categoryId }

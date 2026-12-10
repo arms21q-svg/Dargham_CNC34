@@ -14,7 +14,7 @@ import {
   productsInCategory,
   validateProductDisplayNumber,
 } from '../../utils/categories'
-import { deleteProductsOnServer } from '../../utils/siteDataStorage'
+import { deleteCategoryOnServer, deleteProductsOnServer } from '../../utils/siteDataStorage'
 import { slugify, uniqueSlug } from '../../utils/slug'
 
 const emptyCategory = (taken: Set<string>): PortfolioCategory => ({
@@ -64,6 +64,7 @@ export default function AdminCategories() {
   const [deleteError, setDeleteError] = useState('')
   const [autoPublishOnSave, setAutoPublishOnSave] = useState(true)
   const [savingWork, setSavingWork] = useState(false)
+  const [deletingCategoryId, setDeletingCategoryId] = useState<string | null>(null)
   const [autoPublishMessage, setAutoPublishMessage] = useState('')
   const [autoPublishOk, setAutoPublishOk] = useState(true)
   const [workSearch, setWorkSearch] = useState('')
@@ -143,7 +144,9 @@ export default function AdminCategories() {
     updateCategories(copy.map((c, i) => ({ ...c, sortOrder: i })))
   }
 
-  const tryDeleteCategory = (id: string) => {
+  const tryDeleteCategory = async (id: string) => {
+    if (deletingCategoryId) return
+    const category = categories.find((item) => item.id === id)
     const count = productsInCategory(siteData.products, id, false).length
     if (count > 0) {
       setDeleteError('احذف جميع الأعمال داخل التصنيف أولاً')
@@ -151,6 +154,13 @@ export default function AdminCategories() {
     }
     setDeleteError('')
     if (!window.confirm('حذف هذا التصنيف؟')) return
+    setDeletingCategoryId(id)
+    const result = await deleteCategoryOnServer(id, category?.slug)
+    setDeletingCategoryId(null)
+    if (!result.ok && !result.missing) {
+      setDeleteError(result.message)
+      return
+    }
     deleteCategory(id)
     if (selectedId === id) setSelectedId(null)
   }
@@ -527,8 +537,13 @@ export default function AdminCategories() {
                   <button type="button" className="text-xs text-primary-600" onClick={() => startEditCategory(c)}>
                     تعديل
                   </button>
-                  <button type="button" className="text-xs text-red-600" onClick={() => tryDeleteCategory(c.id)}>
-                    حذف
+                  <button
+                    type="button"
+                    className="text-xs text-red-600 disabled:opacity-60"
+                    disabled={deletingCategoryId !== null}
+                    onClick={() => void tryDeleteCategory(c.id)}
+                  >
+                    {deletingCategoryId === c.id ? 'جاري الحذف...' : 'حذف'}
                   </button>
                   <button type="button" className="text-xs text-gray-500" onClick={() => moveCategory(index, -1)}>
                     ↑

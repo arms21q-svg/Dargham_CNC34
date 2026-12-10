@@ -864,6 +864,58 @@ export async function deleteProductsOnServer(
   return { ok: false, message: json.error ?? 'فشل حذف العمل من قاعدة البيانات', deleted: 0 }
 }
 
+export async function deleteCategoryOnServer(
+  id: string,
+  slug?: string
+): Promise<{ ok: boolean; message: string; deleted: number; missing?: boolean }> {
+  const token = getAuthToken()
+  if (!token) {
+    return { ok: false, message: 'انتهت الجلسة. سجّل الدخول مجدداً ثم أعد الحذف', deleted: 0 }
+  }
+
+  const res = await fetchWithTimeout(apiUrl('/api/categories/delete'), {
+    method: 'POST',
+    cache: 'no-store',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ id, slug }),
+  })
+
+  if (!res) {
+    return { ok: false, message: 'انتهت مهلة الحذف — لم يُحذف شيء. أعد المحاولة', deleted: 0 }
+  }
+
+  const raw = await res.text()
+  let json: { ok?: boolean; error?: string; message?: string; deleted?: number } = {}
+  try {
+    json = raw ? (JSON.parse(raw) as typeof json) : {}
+  } catch {
+    return { ok: false, message: 'السيرفر لم يؤكد الحذف. لم يُحذف شيء', deleted: 0 }
+  }
+
+  if (res.status === 401) {
+    setAuthToken(null)
+    return { ok: false, message: 'انتهت الجلسة. سجّل الدخول مجدداً ثم أعد الحذف', deleted: 0 }
+  }
+
+  if (res.status === 404) {
+    return {
+      ok: false,
+      missing: true,
+      message: json.error ?? 'التصنيف غير موجود في قاعدة البيانات',
+      deleted: 0,
+    }
+  }
+
+  if (res.ok && json.ok && (json.deleted ?? 0) > 0) {
+    return { ok: true, message: json.message ?? 'تم حذف التصنيف من قاعدة البيانات', deleted: json.deleted ?? 0 }
+  }
+
+  return { ok: false, message: json.error ?? 'فشل حذف التصنيف من قاعدة البيانات', deleted: 0 }
+}
+
 export async function publishSiteData(
   data: SiteData
 ): Promise<{ ok: boolean; message: string; data?: SiteData }> {

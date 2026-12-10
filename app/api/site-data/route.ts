@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { after, NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@server/db'
 import { fetchSiteDataFresh } from '@server/cachedSiteData'
 import { lightPublicSiteData } from '@server/lightSiteData'
@@ -147,7 +147,10 @@ export async function PUT(req: NextRequest) {
     const body = await parseBody(req)
     assertSiteData(body)
 
-    const existing = await prisma.siteConfig.findUnique({ where: { id: 1 } })
+    const existing = await prisma.siteConfig.findUnique({
+      where: { id: 1 },
+      select: { adminEmail: true, adminPasswordHash: true },
+    })
     if (!existing) {
       return NextResponse.json({ ok: false, error: 'قاعدة البيانات غير مهيأة' }, { status: 404 })
     }
@@ -160,19 +163,29 @@ export async function PUT(req: NextRequest) {
     body.settings.adminPassword = ''
     body.updatedAt = Date.now()
 
+    const upsertOnly = req.headers.get('x-publish-mode') === 'upsert'
+    const touchesSlides = Array.isArray(body.home?.slideImages)
     const sync = await syncSiteDataToDb(body, passwordHash, {
-      upsertOnly: req.headers.get('x-publish-mode') === 'upsert',
+      upsertOnly,
+      skipConfig: upsertOnly && !touchesSlides,
     })
 
-    if (sync.needsReindex.length > 0) {
-      scheduleProductImageReindex(sync.needsReindex)
-    }
-
-    try {
-      const { revalidatePublishedSite } = await import('@server/revalidateSite')
-      await revalidatePublishedSite()
-    } catch (cacheErr) {
-      console.warn('site cache revalidate skipped', cacheErr)
+    if (!upsertOnly) {
+      const extraIds = (req.headers.get('x-reindex-ids') ?? '')
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean)
+        .slice(0, 40)
+      const reindexIds = [...new Set([...sync.needsReindex, ...extraIds])]
+      after(async () => {
+        try {
+          if (reindexIds.length > 0) scheduleProductImageReindex(reindexIds)
+          const { revalidatePublishedSite } = await import('@server/revalidateSite')
+          await revalidatePublishedSite()
+        } catch (cacheErr) {
+          console.warn('site cache revalidate skipped', cacheErr)
+        }
+      })
     }
 
     return NextResponse.json(

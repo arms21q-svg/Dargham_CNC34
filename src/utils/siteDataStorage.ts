@@ -767,7 +767,8 @@ function slideWaves(slides: string[]): string[][] {
 async function putSiteData(
   payload: SiteData,
   token: string,
-  mode: 'full' | 'upsert'
+  mode: 'full' | 'upsert',
+  reindexIds: string[] = []
 ): Promise<{ ok: boolean; message: string; data?: SiteData }> {
   const body = JSON.stringify(payload)
   if (body.length > 1_200_000) {
@@ -776,16 +777,22 @@ async function putSiteData(
       message: 'هذه الدفعة ما زالت كبيرة. أعد النشر بعد تحديث الصفحة',
     }
   }
-  const res = await fetchWithTimeout(apiUrl('/api/site-data'), {
-    method: 'PUT',
-    cache: 'no-store',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-      ...(mode === 'upsert' ? { 'x-publish-mode': 'upsert' } : {}),
-    },
-    body,
-  })
+  const attempts = mode === 'upsert' ? 2 : 1
+  let res: Response | null = null
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    res = await fetchWithTimeout(apiUrl('/api/site-data'), {
+      method: 'PUT',
+      cache: 'no-store',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        ...(mode === 'upsert' ? { 'x-publish-mode': 'upsert' } : {}),
+        ...(reindexIds.length > 0 ? { 'x-reindex-ids': reindexIds.slice(0, 40).join(',') } : {}),
+      },
+      body,
+    })
+    if (res) break
+  }
 
   if (!res) {
     return { ok: false, message: 'انتهت مهلة النشر — أعد المحاولة' }
@@ -949,10 +956,11 @@ export async function publishSiteData(
         if (!slideSave.ok) return slideSave
       }
 
+      const reindexIds = [...new Set(waves.map((product) => product.id))]
       const done =
         waves.length === 0 && categoryUploads.length === 0 && slides.length === 0
           ? await send(payload, 'full')
-          : await send(base, 'full')
+          : await putSiteData(base, token, 'full', reindexIds)
       if (done.ok) saveSiteDataLocal(base)
       return {
         ...done,

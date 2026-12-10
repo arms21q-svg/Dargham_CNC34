@@ -56,21 +56,6 @@ function slideProxyIndex(url: string): number | null {
   return Number.isInteger(index) && index >= 0 ? index : null
 }
 
-/** Keep the stored file for a slide the admin still shows, and drop slides they removed. */
-function resolveIncomingSlides(incoming: string[], stored: string[]): string[] {
-  return incoming
-    .map((url) => {
-      const index = slideProxyIndex(url)
-      if (index != null) return stored[index] ?? ''
-      return url
-    })
-    .filter((url) => Boolean(url) && !isProxyMediaUrl(url))
-}
-
-function sameSlideList(left: string[], right: string[]): boolean {
-  return left.length === right.length && left.every((url, index) => url === right[index])
-}
-
 function sameStringArray(a: string[] | undefined, b: string[] | undefined): boolean {
   const left = a ?? []
   const right = b ?? []
@@ -211,6 +196,35 @@ function galleryNeedsSqlMerge(row: ProductRow): boolean {
   return images.some((url) => isRealMediaUrl(url)) && images.some((url) => !isRealMediaUrl(url))
 }
 
+/** Keep stored slide files in Postgres and write only the new ones. */
+async function mergeSlidesWithoutReload(
+  tx: Prisma.TransactionClient,
+  incoming: string[]
+): Promise<void> {
+  await tx.$executeRaw`
+    UPDATE "SiteConfig" AS s
+    SET "slideImages" = (
+      SELECT COALESCE(array_agg(mapped.val ORDER BY mapped.ord), ARRAY[]::text[])
+      FROM (
+        SELECT
+          t.ord,
+          CASE
+            WHEN t.inc IS NULL OR btrim(t.inc) = '' THEN NULL
+            WHEN substring(t.inc from '/api/site/slides/([0-9]+)/image') IS NOT NULL
+              THEN s."slideImages"[
+                (substring(t.inc from '/api/site/slides/([0-9]+)/image'))::int + 1
+              ]
+            WHEN left(btrim(t.inc), 5) = '/api/' THEN NULL
+            ELSE t.inc
+          END AS val
+        FROM unnest(ARRAY[${Prisma.join(incoming)}]::text[]) WITH ORDINALITY AS t(inc, ord)
+      ) AS mapped
+      WHERE mapped.val IS NOT NULL AND btrim(mapped.val) <> ''
+    )
+    WHERE s.id = 1
+  `
+}
+
 /** Keep already-stored bytes in Postgres. Only the new data URL is sent from Node. */
 async function mergeGalleryWithoutReload(
   tx: Prisma.TransactionClient,
@@ -289,7 +303,7 @@ export type SyncSiteDataResult = {
 export async function syncSiteDataToDb(
   body: SiteData,
   passwordHash: string,
-  options?: { upsertOnly?: boolean }
+  options?: { upsertOnly?: boolean; skipConfig?: boolean }
 ): Promise<SyncSiteDataResult> {
   const categories = (body.categories ?? []).map((c, i) => categoryFromSiteData(c, i))
   const uniqueProducts = dedupeById(body.products)
@@ -331,15 +345,10 @@ export async function syncSiteDataToDb(
       : {}),
   } as const
 
-  const [existingConfig, slideCountRows, existingProducts, existingManagers, existingCategories] =
+  const skipConfig = options?.skipConfig === true
+  const [slideCountRows, existingProducts, existingManagers, existingCategories] =
     await Promise.all([
-    slidesAreOrderedProxies || !incomingSlides
-      ? Promise.resolve(null)
-      : prisma.siteConfig.findUnique({
-          where: { id: 1 },
-          select: { slideImages: true },
-        }),
-    slidesAreOrderedProxies
+    !skipConfig && slidesAreOrderedProxies
       ? prisma.$queryRaw<Array<{ count: number }>>`
           SELECT COALESCE(array_length("slideImages", 1), 0)::int AS count
           FROM "SiteConfig"
@@ -404,30 +413,12 @@ export async function syncSiteDataToDb(
   }
 
   const configData = configFromSiteData(body, passwordHash)
-  let storedSlides = Array.isArray(existingConfig?.slideImages) ? existingConfig.slideImages : []
-  let slidesToApply = incomingSlides
-  if (slidesAreOrderedProxies && incomingSlides) {
+  let slidesToApply = skipConfig ? null : incomingSlides
+  if (slidesAreOrderedProxies && slidesToApply) {
     const storedCount = Number(slideCountRows[0]?.count ?? 0)
-    if (storedCount === incomingSlides.length) {
-      slidesToApply = null
-    } else {
-      const loaded = await prisma.siteConfig.findUnique({
-        where: { id: 1 },
-        select: { slideImages: true },
-      })
-      storedSlides = Array.isArray(loaded?.slideImages) ? loaded.slideImages : []
-    }
+    if (storedCount === slidesToApply.length) slidesToApply = null
   }
-  if (!slidesToApply) {
-    delete (configData as { slideImages?: string[] }).slideImages
-  } else {
-    const resolvedSlides = resolveIncomingSlides(slidesToApply, storedSlides)
-    if (sameSlideList(resolvedSlides, storedSlides)) {
-      delete (configData as { slideImages?: string[] }).slideImages
-    } else {
-      configData.slideImages = resolvedSlides
-    }
-  }
+  delete (configData as { slideImages?: string[] }).slideImages
 
   const prevProductById = new Map(existingProducts.map((p) => [p.id, p]))
   const prevManagerById = new Map(existingManagers.map((m) => [m.id, m]))
@@ -494,35 +485,46 @@ export async function syncSiteDataToDb(
 
   await prisma.$transaction(
     async (tx) => {
-      const aboutRecord = (configData.about ?? {}) as { image?: string }
-      const aboutImage = aboutRecord.image?.trim() ?? ''
-      const keepStoredAboutImage =
-        !aboutImage || aboutImage.startsWith('data:') || aboutImage.startsWith('/api/')
-      const { about: _about, ...configWithoutAbout } = configData
+      if (!skipConfig) {
+        const aboutRecord = (configData.about ?? {}) as { image?: string }
+        const aboutImage = aboutRecord.image?.trim() ?? ''
+        const keepStoredAboutImage =
+          !aboutImage || aboutImage.startsWith('data:') || aboutImage.startsWith('/api/')
+        const { about: _about, ...configWithoutAbout } = configData
 
-      await tx.siteConfig.update({
-        where: { id: 1 },
-        data: {
-          ...configWithoutAbout,
-          floatLinks: configWithoutAbout.floatLinks as Prisma.InputJsonValue,
-        },
-      })
+        await tx.siteConfig.update({
+          where: { id: 1 },
+          data: {
+            ...configWithoutAbout,
+            floatLinks: configWithoutAbout.floatLinks as Prisma.InputJsonValue,
+          },
+        })
 
-      await tx.$executeRaw`
-        UPDATE "SiteConfig"
-        SET about = jsonb_set(
-          CAST(${JSON.stringify({ ...aboutRecord, image: keepStoredAboutImage ? '' : aboutImage })} AS jsonb),
-          '{image}',
-          CASE
-            WHEN ${aboutImage} <> ''
-              AND left(${aboutImage}, 5) <> 'data:'
-              AND left(${aboutImage}, 5) <> '/api/'
-            THEN to_jsonb(${aboutImage}::text)
-            ELSE COALESCE(about::jsonb->'image', '""'::jsonb)
-          END
-        )
-        WHERE id = 1
-      `
+        await tx.$executeRaw`
+          UPDATE "SiteConfig"
+          SET about = jsonb_set(
+            CAST(${JSON.stringify({ ...aboutRecord, image: keepStoredAboutImage ? '' : aboutImage })} AS jsonb),
+            '{image}',
+            CASE
+              WHEN ${aboutImage} <> ''
+                AND left(${aboutImage}, 5) <> 'data:'
+                AND left(${aboutImage}, 5) <> '/api/'
+              THEN to_jsonb(${aboutImage}::text)
+              ELSE COALESCE(about::jsonb->'image', '""'::jsonb)
+            END
+          )
+          WHERE id = 1
+        `
+        if (slidesToApply) {
+          if (slidesToApply.length === 0) {
+            await tx.$executeRaw`
+              UPDATE "SiteConfig" SET "slideImages" = ARRAY[]::text[] WHERE id = 1
+            `
+          } else {
+            await mergeSlidesWithoutReload(tx, slidesToApply)
+          }
+        }
+      }
 
       if (productIdsToDelete.length > 0) {
         await tx.product.deleteMany({ where: { id: { in: productIdsToDelete } } })

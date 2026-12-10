@@ -10,11 +10,11 @@ import ImagePicker from '../../components/admin/ImagePicker'
 import GalleryPicker from '../../components/admin/GalleryPicker'
 import ProductAttachmentPicker from '../../components/admin/ProductAttachmentPicker'
 import {
-  closeDisplayNumbers,
   nextDisplayNumber,
   productsInCategory,
   validateProductDisplayNumber,
 } from '../../utils/categories'
+import { deleteProductsOnServer } from '../../utils/siteDataStorage'
 import { slugify, uniqueSlug } from '../../utils/slug'
 
 const emptyCategory = (taken: Set<string>): PortfolioCategory => ({
@@ -321,42 +321,43 @@ export default function AdminCategories() {
   }
 
   const deleteWork = async (id: string) => {
+    if (savingWork) return
     if (!window.confirm('حذف هذا العمل؟')) return
-    const removed = siteData.products.find((product) => product.id === id)
-    const nextProducts = closeDisplayNumbers(
-      siteData.products.filter((product) => product.id !== id),
-      removed ? [removed.categoryId] : []
-    )
-    deleteProduct(id)
-    const nextSiteData: SiteData = { ...siteData, products: nextProducts }
-    if (!autoPublishOnSave) {
-      setAutoPublishOk(true)
-      setAutoPublishMessage('✓ تم حذف العمل — اضغط «نشر على الموقع»')
+    setSavingWork(true)
+    setAutoPublishMessage('')
+    const result = await deleteProductsOnServer([id])
+    setSavingWork(false)
+    if (!result.ok) {
+      setAutoPublishOk(false)
+      setAutoPublishMessage(`✗ ${result.message}`)
       setTimeout(() => setAutoPublishMessage(''), 6000)
       return
     }
-    setSavingWork(true)
-    setAutoPublishMessage('')
-    const result = await publish(nextSiteData)
-    setSavingWork(false)
-    setAutoPublishOk(result.ok)
-    setAutoPublishMessage(result.ok ? '✓ تم حذف العمل من الموقع' : `✗ ${result.message}`)
+    deleteProduct(id)
+    setAutoPublishOk(true)
+    setAutoPublishMessage(`✓ ${result.message}`)
     setTimeout(() => setAutoPublishMessage(''), 6000)
   }
 
   const bulkDeleteWorks = async () => {
-    if (selectedWorkIds.size === 0) return
+    if (savingWork || selectedWorkIds.size === 0) return
     if (!window.confirm(`حذف ${selectedWorkIds.size} عمل؟`)) return
-    const ids = selectedWorkIds
-    const categoryIds = siteData.products
-      .filter((product) => ids.has(product.id))
-      .map((product) => product.categoryId)
-    const nextProducts = closeDisplayNumbers(
-      siteData.products.filter((product) => !ids.has(product.id)),
-      categoryIds
-    )
+    const ids = [...selectedWorkIds]
+    setSavingWork(true)
+    setAutoPublishMessage('')
+    const result = await deleteProductsOnServer(ids)
+    setSavingWork(false)
+    if (!result.ok) {
+      setAutoPublishOk(false)
+      setAutoPublishMessage(`✗ ${result.message}`)
+      setTimeout(() => setAutoPublishMessage(''), 6000)
+      return
+    }
     for (const id of ids) deleteProduct(id)
-    await applyBulkSiteChange(nextProducts, `تم حذف ${ids.size} أعمال`)
+    setSelectedWorkIds(new Set())
+    setAutoPublishOk(true)
+    setAutoPublishMessage(`✓ ${result.message}`)
+    setTimeout(() => setAutoPublishMessage(''), 6000)
   }
 
   const bulkSetPublished = async (published: boolean) => {
@@ -604,7 +605,7 @@ export default function AdminCategories() {
                       disabled={savingWork}
                       className="text-xs text-red-600 disabled:opacity-60"
                     >
-                      حذف المحدد
+                      {savingWork ? 'جاري الحذف...' : 'حذف المحدد'}
                     </button>
                   </div>
                 )}
@@ -771,12 +772,13 @@ export default function AdminCategories() {
                       </button>
                       <button
                         type="button"
-                        className="text-sm text-red-600"
+                        className="text-sm text-red-600 disabled:opacity-60"
+                        disabled={savingWork}
                         onClick={() => {
                           void deleteWork(p.id)
                         }}
                       >
-                        حذف
+                        {savingWork ? 'جاري الحذف...' : 'حذف'}
                       </button>
                     </div>
                   </li>

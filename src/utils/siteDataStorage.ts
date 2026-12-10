@@ -693,6 +693,48 @@ async function putSiteData(
   return { ok: false, message: json.error ?? `فشل النشر على السيرفر (${res.status})` }
 }
 
+export async function deleteProductsOnServer(
+  ids: string[]
+): Promise<{ ok: boolean; message: string; deleted: number }> {
+  const token = getAuthToken()
+  if (!token) {
+    return { ok: false, message: 'انتهت الجلسة. سجّل الدخول مجدداً ثم أعد الحذف', deleted: 0 }
+  }
+
+  const res = await fetchWithTimeout(apiUrl('/api/products/delete'), {
+    method: 'POST',
+    cache: 'no-store',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ ids }),
+  })
+
+  if (!res) {
+    return { ok: false, message: 'انتهت مهلة الحذف — لم يُحذف شيء. أعد المحاولة', deleted: 0 }
+  }
+
+  const raw = await res.text()
+  let json: { ok?: boolean; error?: string; message?: string; deleted?: number } = {}
+  try {
+    json = raw ? (JSON.parse(raw) as typeof json) : {}
+  } catch {
+    return { ok: false, message: 'السيرفر لم يؤكد الحذف. لم يُحذف شيء', deleted: 0 }
+  }
+
+  if (res.status === 401) {
+    setAuthToken(null)
+    return { ok: false, message: 'انتهت الجلسة. سجّل الدخول مجدداً ثم أعد الحذف', deleted: 0 }
+  }
+
+  if (res.ok && json.ok && (json.deleted ?? 0) > 0) {
+    return { ok: true, message: json.message ?? 'تم حذف العمل من قاعدة البيانات', deleted: json.deleted ?? 0 }
+  }
+
+  return { ok: false, message: json.error ?? 'فشل حذف العمل من قاعدة البيانات', deleted: 0 }
+}
+
 export async function publishSiteData(
   data: SiteData
 ): Promise<{ ok: boolean; message: string; data?: SiteData }> {

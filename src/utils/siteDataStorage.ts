@@ -994,6 +994,16 @@ export async function publishSiteData(
 
       const send = async (body: SiteData, mode: 'full' | 'upsert') => putSiteData(body, token, mode)
 
+      const hasMediaUploads = waves.length > 0 || categoryUploads.length > 0 || slides.length > 0
+      if (!hasMediaUploads) {
+        const done = await send(payload, 'full')
+        if (done.ok) saveSiteDataLocal(done.data ?? payload)
+        return done
+      }
+
+      const textSave = await send(base, 'full')
+      if (!textSave.ok) return textSave
+
       for (let index = 0; index < waves.length; index++) {
         const partial = await send(
           mediaUploadBody(base, {
@@ -1003,14 +1013,22 @@ export async function publishSiteData(
           'upsert'
         )
         if (!partial.ok) {
-          return { ok: false, message: `تعذر رفع الصور (${index + 1}/${waves.length}): ${partial.message}` }
+          return {
+            ok: false,
+            message: `تم حفظ التصنيف ونصوص الصفحة، وتعذر رفع الصور (${index + 1}/${waves.length}): ${partial.message}`,
+          }
         }
       }
 
       if (categoryUploads.length > 0) {
         for (const category of categoryUploads) {
           const saved = await send(mediaUploadBody(base, { categories: [category] }), 'upsert')
-          if (!saved.ok) return saved
+          if (!saved.ok) {
+            return {
+              ok: false,
+              message: `تم حفظ التصنيف، وتعذر رفع صورته: ${saved.message}`,
+            }
+          }
         }
       }
 
@@ -1019,14 +1037,16 @@ export async function publishSiteData(
           mediaUploadBody(base, { home: { ...base.home, slideImages: wave } }),
           'upsert'
         )
-        if (!slideSave.ok) return slideSave
+        if (!slideSave.ok) {
+          return {
+            ok: false,
+            message: `تم حفظ نصوص الصفحة الرئيسية، وتعذر رفع صور السلايدر: ${slideSave.message}`,
+          }
+        }
       }
 
       const reindexIds = [...new Set(waves.map((product) => product.id))]
-      const done =
-        waves.length === 0 && categoryUploads.length === 0 && slides.length === 0
-          ? await send(payload, 'full')
-          : await putSiteData(base, token, 'full', reindexIds)
+      const done = await putSiteData(base, token, 'full', reindexIds)
       if (done.ok) saveSiteDataLocal(base)
       return {
         ...done,

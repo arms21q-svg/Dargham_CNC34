@@ -385,18 +385,26 @@ export async function syncSiteDataToDb(
   ])
 
   const slugToDbCategoryId = new Map(existingCategories.map((c) => [c.slug, c.id]))
-  const categoryIdRemap = new Map<string, string>()
-
-  for (const c of categories) {
-    const dbId = slugToDbCategoryId.get(c.slug)
-    if (dbId && dbId !== c.id) categoryIdRemap.set(c.id, dbId)
-  }
-
-  const normalizedCategories = categories.flatMap((c) => {
-    const dbId = slugToDbCategoryId.get(c.slug)
-    if (dbId && dbId !== c.id) return []
-    return [c]
+  const reservedSlugs = new Set(slugToDbCategoryId.keys())
+  const preparedCategories = categories.map((category) => {
+    const ownerId = slugToDbCategoryId.get(category.slug)
+    if (ownerId === category.id) return category
+    if (!reservedSlugs.has(category.slug)) {
+      reservedSlugs.add(category.slug)
+      return category
+    }
+    const base = category.slug || 'category'
+    let slug = base
+    let n = 2
+    while (reservedSlugs.has(slug)) {
+      slug = `${base}-${n}`
+      n += 1
+    }
+    reservedSlugs.add(slug)
+    return { ...category, slug }
   })
+
+  const normalizedCategories = preparedCategories
 
   const knownCategoryIds = new Set([
     ...existingCategories.map((c) => c.id),
@@ -405,9 +413,7 @@ export async function syncSiteDataToDb(
 
   products = products.map((p) => {
     let categoryId = p.categoryId ?? null
-    if (categoryId && categoryIdRemap.has(categoryId)) {
-      categoryId = categoryIdRemap.get(categoryId)!
-    } else if (!categoryId || !knownCategoryIds.has(categoryId)) {
+    if (!categoryId || !knownCategoryIds.has(categoryId)) {
       categoryId = slugToDbCategoryId.get(p.category) ?? null
     }
     return categoryId === (p.categoryId ?? null) ? p : { ...p, categoryId }
@@ -543,8 +549,8 @@ export async function syncSiteDataToDb(
       }
 
       if (categoriesToCreate.length > 0) {
-        await createManyInBatches(dedupeById(categoriesToCreate), WRITE_BATCH_SIZE, (chunk) =>
-          tx.portfolioCategory.createMany({ data: chunk, skipDuplicates: true })
+        await runInBatches(dedupeById(categoriesToCreate), WRITE_BATCH_SIZE, (c) =>
+          tx.portfolioCategory.create({ data: c })
         )
       }
       if (productsToCreate.length > 0) {

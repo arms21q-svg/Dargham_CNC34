@@ -355,18 +355,8 @@ export function SiteDataProvider({
   }, [])
 
   const updateHome = useCallback((home: Partial<HomeSettings>) => {
-    setSiteData((prev) => {
-      const nextSlides = home.slideImages
-      const prevSlides = prev.home?.slideImages ?? []
-      if (
-        nextSlides &&
-        (nextSlides.length !== prevSlides.length ||
-          nextSlides.some((url, index) => url !== prevSlides[index]))
-      ) {
-        dirtyMediaRef.current.add('home')
-      }
-      return patchData(prev, { home: { ...prev.home, ...home } })
-    })
+    dirtyMediaRef.current.add('home')
+    setSiteData((prev) => patchData(prev, { home: { ...prev.home, ...home } }))
   }, [])
 
   const updateContact = useCallback((contact: Partial<ContactSettings>) => {

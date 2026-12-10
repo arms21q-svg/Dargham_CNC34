@@ -566,7 +566,8 @@ async function saveToStaticHosting(payload: SiteData): Promise<{
   return null
 }
 
-const PUBLISH_CHUNK_CHARS = 700_000
+const IMAGE_REQUEST_BUDGET = 140_000
+const REQUEST_BUDGET = 900_000
 
 function hasEmbedded(value?: string) {
   return Boolean(value?.startsWith('data:'))
@@ -626,27 +627,126 @@ function withoutEmbeddedMedia(data: SiteData): SiteData {
   }
 }
 
-function chunkItems<T>(items: T[], maxChars: number): T[][] {
-  const chunks: T[][] = []
-  let batch: T[] = []
-  let size = 0
-  for (const item of items) {
-    let itemSize = 0
-    try {
-      itemSize = JSON.stringify(item).length
-    } catch {
-      itemSize = maxChars
-    }
-    if (batch.length > 0 && size + itemSize > maxChars) {
-      chunks.push(batch)
-      batch = []
-      size = 0
-    }
-    batch.push(item)
-    size += itemSize
+async function shrinkDataUrl(url: string, cache: Map<string, Promise<string>>): Promise<string> {
+  if (!hasEmbedded(url) || url.length <= IMAGE_REQUEST_BUDGET) return url
+  let pending = cache.get(url)
+  if (!pending) {
+    pending = import('./imageFile').then(({ compressDataUrlForPublish }) =>
+      compressDataUrlForPublish(url, IMAGE_REQUEST_BUDGET)
+    )
+    cache.set(url, pending)
   }
-  if (batch.length > 0) chunks.push(batch)
-  return chunks
+  return pending
+}
+
+async function shrinkEmbeddedMedia(data: SiteData): Promise<SiteData> {
+  const cache = new Map<string, Promise<string>>()
+  const shrink = (url?: string) => (url ? shrinkDataUrl(url, cache) : Promise.resolve(url ?? ''))
+  const products = await Promise.all(
+    (data.products ?? []).map(async (product) => ({
+      ...product,
+      image: await shrink(product.image),
+      images: await Promise.all((product.images ?? []).map((url) => shrink(url))),
+      attachment: product.attachment
+        ? { ...product.attachment, data: await shrink(product.attachment.data) }
+        : product.attachment,
+    }))
+  )
+  const categories = await Promise.all(
+    (data.categories ?? []).map(async (category) => ({
+      ...category,
+      image: await shrink(category.image),
+    }))
+  )
+  const slideImages = await Promise.all((data.home?.slideImages ?? []).map((url) => shrink(url)))
+  const aboutImage = data.about?.image
+  return {
+    ...data,
+    products,
+    categories,
+    home: { ...data.home, slideImages },
+    about: aboutImage && hasEmbedded(aboutImage) ? { ...data.about, image: '' } : data.about,
+  }
+}
+
+function productImageList(product: Product): string[] {
+  const images = (product.images ?? []).filter(Boolean)
+  return images.length > 0 ? images : product.image ? [product.image] : []
+}
+
+/** One request must stay small, so a long gallery is sent as growing prefixes. */
+function productImageWaves(product: Product): Product[] {
+  const images = productImageList(product)
+  const attachmentIsEmbedded = hasEmbedded(product.attachment?.data)
+  if (!images.some(hasEmbedded) && !attachmentIsEmbedded) return []
+
+  const proxyAttachment = product.attachment
+    ? {
+        ...product.attachment,
+        data: `/api/products/${encodeURIComponent(product.id)}/attachment`,
+      }
+    : product.attachment
+
+  const waves: Product[] = []
+  let sent = 0
+  while (sent < images.length) {
+    let size = 12_000
+    let next = sent
+    while (next < images.length) {
+      const extra = hasEmbedded(images[next]) ? images[next]!.length : 120
+      if (next > sent && size + extra > REQUEST_BUDGET) break
+      size += extra
+      next += 1
+    }
+    if (next === sent) next = sent + 1
+    const waveImages = images.slice(0, next).map((url, index) =>
+      index < sent && hasEmbedded(url) ? proxyProductImage(product.id, index) : url
+    )
+    waves.push({
+      ...product,
+      image: waveImages[0] ?? '',
+      images: waveImages,
+      attachment: proxyAttachment,
+    })
+    sent = next
+  }
+
+  if (attachmentIsEmbedded) {
+    const storedImages =
+      waves.length > 0
+        ? images.map((url, index) => (hasEmbedded(url) ? proxyProductImage(product.id, index) : url))
+        : images
+    waves.push({
+      ...product,
+      image: storedImages[0] ?? product.image,
+      images: storedImages,
+      attachment: product.attachment,
+    })
+  }
+  return waves
+}
+
+function slideWaves(slides: string[]): string[][] {
+  const waves: string[][] = []
+  let sent = 0
+  while (sent < slides.length) {
+    let size = 2_000
+    let next = sent
+    while (next < slides.length) {
+      const extra = hasEmbedded(slides[next]) ? slides[next]!.length : 80
+      if (next > sent && size + extra > REQUEST_BUDGET) break
+      size += extra
+      next += 1
+    }
+    if (next === sent) next = sent + 1
+    waves.push(
+      slides.slice(0, next).map((url, index) =>
+        index < sent && hasEmbedded(url) ? `/api/site/slides/${index}/image` : url
+      )
+    )
+    sent = next
+  }
+  return waves.filter((wave) => wave.some(hasEmbedded))
 }
 
 async function putSiteData(
@@ -775,25 +875,6 @@ export async function publishSiteData(
     }
   }
 
-  if (estimated > MAX_PUBLISH_CHARS) {
-    const heavyCount = (payload.products ?? []).filter(
-      (product) =>
-        hasEmbedded(product.image) ||
-        (product.images ?? []).some((url) => hasEmbedded(url)) ||
-        hasEmbedded(product.attachment?.data)
-    ).length
-    if (heavyCount <= 1) {
-      return {
-        ok: false,
-        message: 'صورة هذا المنتج ما زالت كبيرة بعد الضغط. اختر صورة أصغر ثم أعد النشر',
-      }
-    }
-  }
-
-  if (estimated > 2_400_000 && embeddedCount > 0) {
-    console.warn('[publish] large payload', { estimated, embeddedCount })
-  }
-
   if (!token) {
     if (isVercelHost()) {
       return {
@@ -804,57 +885,58 @@ export async function publishSiteData(
     }
   } else {
     try {
-      const heavy = (payload.products ?? []).filter(
-        (product) =>
-          hasEmbedded(product.image) ||
-          (product.images ?? []).some((url) => hasEmbedded(url)) ||
-          hasEmbedded(product.attachment?.data)
-      )
-      const shouldChunk = estimated > PUBLISH_CHUNK_CHARS && heavy.length > 0
-
-      if (!shouldChunk) {
-        const once = await putSiteData(payload, token, 'full')
-        if (once.ok) saveSiteDataLocal(once.data ?? payload)
+      payload = await shrinkEmbeddedMedia(payload)
+      const stillHuge = [...(payload.products ?? [])].flatMap((product) => [
+        product.image,
+        ...(product.images ?? []),
+        product.attachment?.data,
+      ]).find((url) => hasEmbedded(url) && (url?.length ?? 0) > 1_200_000)
+      if (stillHuge) {
         return {
-          ...once,
-          message: once.ok && didCompress
-            ? 'تم النشر على قاعدة البيانات (تم ضغط الصور تلقائياً للنشر)'
-            : once.message,
+          ok: false,
+          message: 'إحدى الصور ما زالت كبيرة بعد الضغط. استخدم صورة أصغر ثم أعد النشر',
         }
       }
 
-      const shell = withoutEmbeddedMedia(payload)
-      const chunks = chunkItems(heavy, PUBLISH_CHUNK_CHARS)
-      for (let index = 0; index < chunks.length; index++) {
-        const partial = await putSiteData({ ...shell, products: chunks[index]! }, token, 'upsert')
+      const base = withoutEmbeddedMedia(payload)
+      const waves = (payload.products ?? []).flatMap((product) => productImageWaves(product))
+      const categoryUploads = (payload.categories ?? []).filter((category) => hasEmbedded(category.image))
+      const slides = slideWaves(payload.home?.slideImages ?? [])
+
+      const send = async (body: SiteData, mode: 'full' | 'upsert') => putSiteData(body, token, mode)
+
+      for (let index = 0; index < waves.length; index++) {
+        const partial = await send({ ...base, products: [waves[index]!] }, 'upsert')
         if (!partial.ok) {
-          return {
-            ok: false,
-            message: `تعذر نشر الدفعة ${index + 1} من ${chunks.length}: ${partial.message}`,
-          }
+          return { ok: false, message: `تعذر رفع الصور (${index + 1}/${waves.length}): ${partial.message}` }
         }
       }
 
-      const withSharedMedia: SiteData = {
-        ...shell,
-        home: payload.home,
-        categories: payload.categories ?? [],
+      if (categoryUploads.length > 0) {
+        for (const category of categoryUploads) {
+          const saved = await send({ ...base, categories: [category] }, 'upsert')
+          if (!saved.ok) return saved
+        }
       }
-      let finalSize = 0
-      try {
-        finalSize = JSON.stringify(withSharedMedia).length
-      } catch {
-        finalSize = PUBLISH_CHUNK_CHARS + 1
+
+      for (const wave of slides) {
+        const slideSave = await send(
+          { ...base, home: { ...base.home, slideImages: wave } },
+          'upsert'
+        )
+        if (!slideSave.ok) return slideSave
       }
-      const done = await putSiteData(
-        finalSize > 2_400_000 ? shell : withSharedMedia,
-        token,
-        'full'
-      )
-      if (done.ok) saveSiteDataLocal(payload)
+
+      const done =
+        waves.length === 0 && categoryUploads.length === 0 && slides.length === 0
+          ? await send(payload, 'full')
+          : await send(base, 'full')
+      if (done.ok) saveSiteDataLocal(base)
       return {
         ...done,
-        message: done.ok ? 'تم النشر على قاعدة البيانات على دفعات' : done.message,
+        message: done.ok && didCompress
+          ? 'تم النشر على قاعدة البيانات (تم ضغط الصور تلقائياً)'
+          : done.message,
       }
     } catch {
       return { ok: false, message: 'تعذر الاتصال بالسيرفر أثناء النشر' }

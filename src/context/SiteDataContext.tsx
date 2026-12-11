@@ -356,7 +356,13 @@ export function SiteDataProvider({
 
   const updateHome = useCallback((home: Partial<HomeSettings>) => {
     dirtyMediaRef.current.add('home')
-    setSiteData((prev) => patchData(prev, { home: { ...prev.home, ...home } }))
+    setSiteData((prev) => {
+      const nextHome: Partial<HomeSettings> = { ...home }
+      for (const key of ['heroTitle', 'heroSubtitle', 'heroDesc'] as const) {
+        if (home[key]) nextHome[key] = { ...prev.home[key], ...home[key] }
+      }
+      return patchData(prev, { home: { ...prev.home, ...nextHome } })
+    })
   }, [])
 
   const updateContact = useCallback((contact: Partial<ContactSettings>) => {

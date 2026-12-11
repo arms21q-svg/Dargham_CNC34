@@ -85,6 +85,7 @@ export default function GalleryPicker({ images, primary, onChange, canReplace = 
     try {
       const result = await runImageBatch(list, {
         knownHashes: known,
+        rejectDuplicates: false,
         concurrency: 3,
         isCancelled: () => cancelRef.current,
         encode: { maxSide: 1200, quality: 0.82 },

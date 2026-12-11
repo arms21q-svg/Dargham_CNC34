@@ -3,6 +3,7 @@
 import { useSiteData } from '../../context/SiteDataContext'
 import AdminSaveBar from '../../components/admin/AdminSaveBar'
 import GalleryPicker from '../../components/admin/GalleryPicker'
+import HeroSlider from '../../components/HeroSlider'
 
 export default function AdminHome() {
   const { siteData, loading, updateHome } = useSiteData()
@@ -101,16 +102,26 @@ export default function AdminHome() {
       <section className="space-y-4 rounded-2xl border border-gray-200 bg-white p-5 dark:border-gray-700 dark:bg-gray-900">
         <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-100">صور السلايدر</h2>
         <p className="text-sm text-gray-500 dark:text-gray-400">
-          الصورة المعيّنة كـ «رئيسية» تظهر أولاً في السلايدر
+          الصورة الأولى تظهر أولاً، ثم تتبدل الشرائح تدريجياً. يمكن رفع الصورة نفسها أكثر من مرة.
         </p>
+        {home.slideImages.length > 0 && (
+          <div className="overflow-hidden rounded-2xl">
+            <HeroSlider side />
+          </div>
+        )}
         <GalleryPicker
           images={home.slideImages}
           primary={home.slideImages[0] || ''}
           canReplace
           onChange={(images, primary) => {
-            const ordered = primary
-              ? [primary, ...images.filter((src) => src !== primary)]
-              : images
+            const list = images.filter(Boolean)
+            if (!primary) {
+              updateHome({ slideImages: list })
+              return
+            }
+            const index = list.indexOf(primary)
+            const ordered =
+              index <= 0 ? list : [list[index]!, ...list.slice(0, index), ...list.slice(index + 1)]
             updateHome({ slideImages: ordered })
           }}
         />

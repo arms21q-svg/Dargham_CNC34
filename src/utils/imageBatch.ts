@@ -25,6 +25,8 @@ export function imageJobLabel(status: ImageJobStatus): string {
 
 type BatchOptions = {
   knownHashes: Set<string>
+  /** When false, a file already chosen in this session is uploaded again. */
+  rejectDuplicates?: boolean
   concurrency?: number
   isCancelled: () => boolean
   onUpdate: (job: ImageJob) => void
@@ -58,21 +60,22 @@ export async function runImageBatch(files: File[], options: BatchOptions): Promi
       job.message = 'جاري التحقق من الملف'
       options.onUpdate({ ...job })
       try {
-        const fingerprint = await fileFingerprint(file)
-        if (options.knownHashes.has(fingerprint)) {
-          job.status = 'duplicate'
+        if (options.rejectDuplicates !== false) {
+          const fingerprint = await fileFingerprint(file)
+          if (options.knownHashes.has(fingerprint)) {
+            job.status = 'duplicate'
+            job.fingerprint = fingerprint
+            job.message = `الملف «${job.name}» مطابق تماماً لملف سبق اختياره، ولم يُرفع مرة ثانية`
+            options.onUpdate({ ...job })
+            continue
+          }
+          options.knownHashes.add(fingerprint)
           job.fingerprint = fingerprint
-          job.message = `الملف «${job.name}» مطابق تماماً لملف سبق اختياره، ولم يُرفع مرة ثانية`
-          options.onUpdate({ ...job })
-          continue
         }
-        options.knownHashes.add(fingerprint)
-        job.fingerprint = fingerprint
         job.message = 'جاري معالجة الصورة'
         options.onUpdate({ ...job })
         const dataUrl = await fileToDataUrl(file, options.encode ?? { maxSide: 1200, quality: 0.82 })
         job.status = 'done'
-        job.fingerprint = fingerprint
         job.dataUrl = dataUrl
         job.message = 'اكتملت'
         options.onUpdate({ ...job })

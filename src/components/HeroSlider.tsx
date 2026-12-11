@@ -27,9 +27,13 @@ export default function HeroSlider({ side = false }: HeroSliderProps) {
   }, [slideImages.length])
 
   useEffect(() => {
+    setCurrent((prev) => (slideImages.length === 0 ? 0 : Math.min(prev, slideImages.length - 1)))
+  }, [slideImages.length])
+
+  useEffect(() => {
     if (slideImages.length <= 1) return
 
-    const timer = window.setInterval(goNext, 4500)
+    const timer = window.setInterval(goNext, 5200)
     return () => window.clearInterval(timer)
   }, [slideImages.length, goNext])
 
@@ -108,8 +112,8 @@ export default function HeroSlider({ side = false }: HeroSliderProps) {
         return (
           <div
             key={`${src}-${i}`}
-            className={`absolute inset-0 transition-opacity duration-500 will-change-[opacity] ${
-              active ? 'opacity-100' : 'pointer-events-none opacity-0'
+            className={`absolute inset-0 transition-opacity duration-1000 ease-in-out will-change-[opacity] ${
+              active ? 'z-10 opacity-100' : 'pointer-events-none opacity-0'
             }`}
             aria-hidden={!active}
           >

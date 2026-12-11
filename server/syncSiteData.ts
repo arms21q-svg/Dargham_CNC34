@@ -434,6 +434,15 @@ export async function syncSiteDataToDb(
   const prevProductById = new Map(existingProducts.map((p) => [p.id, p]))
   const prevManagerById = new Map(existingManagers.map((m) => [m.id, m]))
   const prevCategoryById = new Map(existingCategories.map((c) => [c.id, c]))
+
+  // The client list index is not the stored sortOrder. Rewriting it marks every
+  // work as changed, the save transaction times out, and the category/homepage
+  // edits roll back with it.
+  products = products.map((product) => {
+    const prev = prevProductById.get(product.id)
+    if (!prev || product.sortOrder === prev.sortOrder) return product
+    return { ...product, sortOrder: prev.sortOrder }
+  })
   const nextProductIds = new Set(products.map((p) => p.id))
   const nextManagerIds = new Set(managers.map((m) => m.id))
   const nextCategoryIds = new Set(normalizedCategories.map((c) => c.id))

@@ -4,6 +4,7 @@ import { fetchSiteDataFresh } from '@server/cachedSiteData'
 import { lightPublicSiteData } from '@server/lightSiteData'
 import { scheduleProductImageReindex } from '@server/imageIndex'
 import { syncSiteDataToDb } from '@server/syncSiteData'
+import { publicDbError } from '@server/dbErrors'
 import { verifyBearerHeader } from '@server/vercelAuth'
 import type { SiteData } from '@/types/siteData'
 
@@ -85,29 +86,7 @@ function logSiteDataError(scope: string, error: unknown) {
 }
 
 function errorMessage(error: unknown): string {
-  if (!(error instanceof Error)) {
-    return 'فشل حفظ البيانات'
-  }
-
-  const { code, message } = error as Error & { code?: string }
-
-  if (code === 'P2003' || message.includes('Foreign key constraint')) {
-    return 'تعذر حفظ العمل لأن تصنيفه غير موجود في قاعدة البيانات'
-  }
-  if (code === 'P1001' || message.includes("Can't reach database server")) {
-    return 'تعذر الاتصال بقاعدة البيانات — تحقق من DATABASE_URL أو حالة Supabase'
-  }
-  if (code === 'P2028') {
-    return 'انتهت مهلة حفظ البيانات — انشر دفعات أصغر (20–30 عمل) أو استخدم صوراً أقل حجماً'
-  }
-  if (code === 'P2034') {
-    return 'تعارض في قاعدة البيانات — أعد المحاولة'
-  }
-  if (message.includes('prepared statement') || message.includes('pgbouncer')) {
-    return 'فشل الاتصال بقاعدة البيانات (PgBouncer) — أعد المحاولة'
-  }
-
-  return message || 'فشل حفظ البيانات'
+  return publicDbError(error)
 }
 
 export async function GET(req: NextRequest) {

@@ -4,6 +4,7 @@ import { toSiteData } from '../mappers'
 import type { SiteData } from '../../src/types/siteData'
 import { requireAuth, type AuthRequest } from '../middleware/auth'
 import { scheduleProductImageReindex } from '../imageIndex'
+import { publicDbError } from '../dbErrors'
 import { syncSiteDataToDb } from '../syncSiteData'
 
 const router = Router()
@@ -97,8 +98,7 @@ router.put('/', requireAuth, async (req: AuthRequest, res) => {
     })
   } catch (error) {
     console.error('PUT site-data error:', error)
-    const message = error instanceof Error ? error.message : 'فشل حفظ البيانات'
-    res.status(500).json({ ok: false, error: message })
+    res.status(500).json({ ok: false, error: publicDbError(error) })
   }
 })
 

@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import type { PortfolioCategory, Product, SiteData } from '../../types/siteData'
 import { SafeImg } from '../../components/OptimizedImage'
 import { useSiteData } from '../../context/SiteDataContext'
@@ -15,11 +15,11 @@ import {
   validateProductDisplayNumber,
 } from '../../utils/categories'
 import { deleteCategoryOnServer, deleteProductsOnServer } from '../../utils/siteDataStorage'
-import { slugify, uniqueSlug } from '../../utils/slug'
+import { uniqueSlug } from '../../utils/slug'
 
-const emptyCategory = (taken: Set<string>): PortfolioCategory => ({
+const emptyCategory = (): PortfolioCategory => ({
   id: crypto.randomUUID(),
-  slug: uniqueSlug('category', taken),
+  slug: '',
   title: { ar: '', en: '' },
   description: { ar: '', en: '' },
   image: '',
@@ -57,6 +57,8 @@ export default function AdminCategories() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [editingCategory, setEditingCategory] = useState<PortfolioCategory | null>(null)
   const [categoryForm, setCategoryForm] = useState<PortfolioCategory | null>(null)
+  const [slugTouched, setSlugTouched] = useState(false)
+  const saveCategoryLock = useRef(false)
   const [editingWork, setEditingWork] = useState<Product | null>(null)
   const [workForm, setWorkForm] = useState<Product | null>(null)
   const [workFormError, setWorkFormError] = useState('')
@@ -107,27 +109,39 @@ export default function AdminCategories() {
 
   const startAddCategory = () => {
     setEditingCategory(null)
-    setCategoryForm({ ...emptyCategory(takenSlugs), sortOrder: categories.length })
+    setSlugTouched(false)
+    setCategoryForm({ ...emptyCategory(), sortOrder: categories.length })
     setSelectedId(null)
   }
 
   const startEditCategory = (category: PortfolioCategory) => {
     setEditingCategory(category)
+    setSlugTouched(true)
     setCategoryForm({ ...category })
   }
 
   const saveCategoryForm = async () => {
-    if (!categoryForm || savingWork || deletingCategoryId) return
-    if (!categoryForm.title.ar.trim() && !categoryForm.title.en.trim()) {
-      setDeleteError('أدخل اسم التصنيف')
+    if (saveCategoryLock.current || !categoryForm || savingWork || deletingCategoryId) return
+    const titleAr = categoryForm.title.ar.trim()
+    const titleEn = categoryForm.title.en.trim()
+    if (!titleAr && !titleEn) {
+      setDeleteError('أدخل اسم التصنيف بالعربية أو الإنجليزية')
       return
     }
-    const slug = categoryForm.slug.trim() || slugify(categoryForm.title.en || categoryForm.title.ar)
+    saveCategoryLock.current = true
+    try {
+    const slugSource = categoryForm.slug.trim() || titleEn || titleAr
     const payload: PortfolioCategory = {
       ...categoryForm,
+      title: { ar: titleAr, en: titleEn },
+      description: {
+        ar: categoryForm.description?.ar ?? '',
+        en: categoryForm.description?.en ?? '',
+      },
       slug: uniqueSlug(
-        slug,
-        new Set([...takenSlugs].filter((s) => s !== editingCategory?.slug))
+        slugSource,
+        new Set([...takenSlugs].filter((s) => s !== editingCategory?.slug)),
+        editingCategory?.slug
       ),
       sortOrder: Number.isFinite(Number(categoryForm.sortOrder))
         ? Math.max(0, Number(categoryForm.sortOrder))
@@ -163,9 +177,14 @@ export default function AdminCategories() {
     }
     setAutoPublishOk(result.ok)
     setAutoPublishMessage(
-      result.ok ? '✓ تم حفظ التصنيف ونشره على الموقع' : `✗ ${result.message}`
+      result.ok
+        ? `✓ تم حفظ التصنيف ونشره على الموقع${payload.slug !== categoryForm.slug.trim() ? ` — الرابط: ${payload.slug}` : ''}`
+        : `✗ ${result.message}`
     )
     setTimeout(() => setAutoPublishMessage(''), 6000)
+    } finally {
+      saveCategoryLock.current = false
+    }
   }
 
   const moveCategory = (index: number, dir: -1 | 1) => {
@@ -454,12 +473,20 @@ export default function AdminCategories() {
               <input
                 className="input-field"
                 value={categoryForm.title.ar}
-                onChange={(e) =>
+                onChange={(e) => {
+                  const title = { ...categoryForm.title, ar: e.target.value }
+                  const source = title.en.trim() || title.ar.trim()
                   setCategoryForm({
                     ...categoryForm,
-                    title: { ...categoryForm.title, ar: e.target.value },
+                    title,
+                    slug:
+                      slugTouched || editingCategory
+                        ? categoryForm.slug
+                        : source
+                          ? uniqueSlug(source, takenSlugs)
+                          : '',
                   })
-                }
+                }}
               />
             </div>
             <div>
@@ -467,22 +494,33 @@ export default function AdminCategories() {
               <input
                 className="input-field"
                 value={categoryForm.title.en}
-                onChange={(e) =>
+                onChange={(e) => {
+                  const title = { ...categoryForm.title, en: e.target.value }
+                  const source = title.en.trim() || title.ar.trim()
                   setCategoryForm({
                     ...categoryForm,
-                    title: { ...categoryForm.title, en: e.target.value },
+                    title,
+                    slug:
+                      slugTouched || editingCategory
+                        ? categoryForm.slug
+                        : source
+                          ? uniqueSlug(source, takenSlugs)
+                          : '',
                   })
-                }
+                }}
               />
             </div>
             <div>
               <label className="form-label">الرابط (slug)</label>
               <input
                 className="input-field"
-                dir="ltr"
+                dir="auto"
                 value={categoryForm.slug}
-                onChange={(e) => setCategoryForm({ ...categoryForm, slug: e.target.value })}
-                placeholder="doors"
+                onChange={(e) => {
+                  setSlugTouched(true)
+                  setCategoryForm({ ...categoryForm, slug: e.target.value })
+                }}
+                placeholder="doors أو غرف-نوم"
               />
             </div>
             <div>
@@ -532,7 +570,7 @@ export default function AdminCategories() {
             <button
               type="button"
               onClick={() => void saveCategoryForm()}
-              disabled={savingWork}
+              disabled={savingWork || Boolean(deletingCategoryId)}
               className="btn-primary disabled:opacity-60"
             >
               {savingWork ? 'جاري النشر...' : 'حفظ ونشر'}

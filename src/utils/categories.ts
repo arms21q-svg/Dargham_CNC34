@@ -6,11 +6,20 @@ export function publicCategories(categories: PortfolioCategory[]): PortfolioCate
     .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0))
 }
 
+function decodeSlug(slug: string): string {
+  try {
+    return decodeURIComponent(slug)
+  } catch {
+    return slug
+  }
+}
+
 export function getCategoryBySlug(
   categories: PortfolioCategory[],
   slug: string
 ): PortfolioCategory | undefined {
-  return categories.find((c) => c.slug === slug)
+  const decoded = decodeSlug(slug)
+  return categories.find((c) => c.slug === slug || c.slug === decoded)
 }
 
 export function getCategoryById(

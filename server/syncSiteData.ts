@@ -8,6 +8,7 @@ import {
 } from './mappers'
 import { isProxyMediaUrl } from './mediaUrls'
 import { attachmentColumnsExist } from './attachmentSchema'
+import { uniqueSlug } from '../src/utils/slug'
 import type { SiteData } from '../src/types/siteData'
 
 type ProductRow = ReturnType<typeof productFromSiteData>
@@ -161,6 +162,30 @@ function withoutCategoryImage(row: CategoryRow): CategoryRow {
   const next = { ...row }
   delete (next as { image?: string }).image
   return next
+}
+
+function categoryUpdateData(row: CategoryRow): Omit<CategoryRow, 'id'> {
+  const { id: _id, ...rest } = row
+  if (!row.image || isProxyMediaUrl(row.image)) {
+    delete (rest as { image?: string }).image
+  }
+  return rest
+}
+
+/** The only unique category fields are id and slug. Descriptions may repeat. */
+function assignUniqueCategorySlugs<T extends { id: string; slug: string }>(
+  rows: T[],
+  existing: Array<{ id: string; slug: string }>
+): T[] {
+  const taken = new Set(existing.map((row) => row.slug))
+  const ownSlug = new Map(existing.map((row) => [row.id, row.slug]))
+  return rows.map((row) => {
+    const current = ownSlug.get(row.id)
+    const slug = uniqueSlug(row.slug || 'category', taken, current)
+    if (current) taken.delete(current)
+    taken.add(slug)
+    return slug === row.slug ? row : { ...row, slug }
+  })
 }
 
 function isRealMediaUrl(url: string | undefined): boolean {
@@ -385,38 +410,22 @@ export async function syncSiteDataToDb(
   ])
 
   const slugToDbCategoryId = new Map(existingCategories.map((c) => [c.slug, c.id]))
-  const reservedSlugs = new Set(slugToDbCategoryId.keys())
-  const preparedCategories = categories.map((category) => {
-    const ownerId = slugToDbCategoryId.get(category.slug)
-    if (ownerId === category.id) return category
-    if (!reservedSlugs.has(category.slug)) {
-      reservedSlugs.add(category.slug)
-      return category
-    }
-    const base = category.slug || 'category'
-    let slug = base
-    let n = 2
-    while (reservedSlugs.has(slug)) {
-      slug = `${base}-${n}`
-      n += 1
-    }
-    reservedSlugs.add(slug)
-    return { ...category, slug }
-  })
-
-  const normalizedCategories = preparedCategories
+  const normalizedCategories = assignUniqueCategorySlugs(categories, existingCategories)
 
   const knownCategoryIds = new Set([
     ...existingCategories.map((c) => c.id),
     ...normalizedCategories.map((c) => c.id),
   ])
 
+  const slugByCategoryId = new Map(normalizedCategories.map((category) => [category.id, category.slug]))
   products = products.map((p) => {
     let categoryId = p.categoryId ?? null
     if (!categoryId || !knownCategoryIds.has(categoryId)) {
       categoryId = slugToDbCategoryId.get(p.category) ?? null
     }
-    return categoryId === (p.categoryId ?? null) ? p : { ...p, categoryId }
+    const slug = categoryId ? slugByCategoryId.get(categoryId) : undefined
+    const next = categoryId === (p.categoryId ?? null) ? p : { ...p, categoryId }
+    return slug && slug !== next.category ? { ...next, category: slug } : next
   })
 
   if (!attachmentsEnabled) {
@@ -458,8 +467,8 @@ export async function syncSiteDataToDb(
     ? []
     : existingManagers.filter((m) => !nextManagerIds.has(m.id)).map((m) => m.id)
 
-  const categoriesToCreate: CategoryRow[] = []
-  const categoriesToUpdate: CategoryRow[] = []
+  let categoriesToCreate: CategoryRow[] = []
+  let categoriesToUpdate: CategoryRow[] = []
 
   for (const c of normalizedCategories) {
     const prev = prevCategoryById.get(c.id)
@@ -505,6 +514,27 @@ export async function syncSiteDataToDb(
 
   await prisma.$transaction(
     async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(814201)`
+      const liveCategories = await tx.portfolioCategory.findMany({
+        select: { id: true, slug: true },
+      })
+      const reassigned = assignUniqueCategorySlugs(
+        [...categoriesToCreate, ...categoriesToUpdate],
+        liveCategories
+      )
+      const reassignedById = new Map(reassigned.map((category) => [category.id, category]))
+      categoriesToCreate = categoriesToCreate.map(
+        (category) => reassignedById.get(category.id) ?? category
+      )
+      categoriesToUpdate = categoriesToUpdate.map(
+        (category) => reassignedById.get(category.id) ?? category
+      )
+      const liveSlugById = new Map(reassigned.map((category) => [category.id, category.slug]))
+      for (const product of [...productsToCreate, ...productsToUpdate]) {
+        const slug = product.categoryId ? liveSlugById.get(product.categoryId) : undefined
+        if (slug) product.category = slug
+      }
+
       if (!skipConfig) {
         const aboutRecord = (configData.about ?? {}) as { image?: string }
         const aboutImage = aboutRecord.image?.trim() ?? ''
@@ -559,7 +589,11 @@ export async function syncSiteDataToDb(
 
       if (categoriesToCreate.length > 0) {
         await runInBatches(dedupeById(categoriesToCreate), WRITE_BATCH_SIZE, (c) =>
-          tx.portfolioCategory.create({ data: c })
+          tx.portfolioCategory.upsert({
+            where: { id: c.id },
+            create: c,
+            update: categoryUpdateData(c),
+          })
         )
       }
       if (productsToCreate.length > 0) {
@@ -584,7 +618,7 @@ export async function syncSiteDataToDb(
 
       if (categoriesToUpdate.length > 0) {
         await runInBatches(categoriesToUpdate, WRITE_BATCH_SIZE, (c) =>
-          tx.portfolioCategory.update({ where: { id: c.id }, data: c })
+          tx.portfolioCategory.update({ where: { id: c.id }, data: categoryUpdateData(c) })
         )
       }
 
